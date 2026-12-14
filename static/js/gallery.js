@@ -45,7 +45,7 @@ export function renderView() {
     updateCount();
     emptyEl.classList.remove('hidden');
     const filtering = state.q || state.model || state.sampler || state.orient
-      || state.date !== 'all' || state.relatedPromptKey
+      || state.date !== 'all' || state.clusterName
       || state.favoriteOnly || state.rating || state.tag;
     if (!state.images.length) {
       emptyTextEl.textContent = '这个目录里还没有图片';
@@ -116,9 +116,11 @@ function layout() {
     node.style.width = `${w}px`;
     node.style.height = `${h}px`;
     node.style.transform = `translate(${x}px, ${y}px)`;
+    img._layoutY = y;
     heights[c] = y + h + GAP;
   }
   gridEl.style.height = `${Math.max(...heights)}px`;
+  emit('gallery:layout');
 }
 
 export function initGallery() {

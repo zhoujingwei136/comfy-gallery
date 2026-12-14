@@ -27,6 +27,7 @@ export function readURLState() {
     if (Number.isFinite(size)) state.tileSize = Math.min(420, Math.max(120, size));
   }
   if (params.has('cluster')) state.clusterName = params.get('cluster') || '';
+  state.clusterMode = params.get('cmode') === 'similar' ? 'similar' : 'same';
   state.favoriteOnly = params.get('fav') === '1';
   if (['1', '2', '3', '4', 'unrated'].includes(params.get('rating') || '')) {
     state.rating = params.get('rating');
@@ -51,7 +52,10 @@ export function syncURL() {
   if (state.order !== 'desc') params.set('order', state.order);
   if (state.random) params.set('random', '1');
   if (state.tileSize !== DEFAULT_TILE_SIZE) params.set('size', String(state.tileSize));
-  if (state.relatedPromptKey && state.clusterName) params.set('cluster', state.clusterName);
+  if (state.clusterName) {
+    params.set('cluster', state.clusterName);
+    if (state.clusterMode === 'similar') params.set('cmode', 'similar');
+  }
   if (state.favoriteOnly) params.set('fav', '1');
   if (state.rating) params.set('rating', state.rating);
   if (state.tag) params.set('tag', state.tag);

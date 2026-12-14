@@ -129,6 +129,14 @@ function removeTag(img, tag) {
   updateLocal(img, { tags: next }, { tagsChanged: true });
 }
 
+function rateImage(img, n) {
+  if (!img) return;
+  const value = Math.max(1, Math.min(5, Math.round(Number(n) || 0)));
+  if (!value) return;
+  const next = (Number(img.rating) || 0) === value ? 0 : value;
+  updateLocal(img, { rating: next });
+}
+
 function renderTagSuggestions() {
   const set = new Set();
   for (const img of state.images) {
@@ -153,10 +161,7 @@ export function initAnnotations() {
   });
 
   panel.el.addEventListener('rate', (e) => {
-    if (!currentImg) return;
-    const n = Number(e.detail);
-    const next = (Number(currentImg.rating) || 0) === n ? 0 : n;
-    updateLocal(currentImg, { rating: next });
+    if (currentImg) rateImage(currentImg, e.detail);
   });
 
   panel.el.addEventListener('add-tag', (e) => {
@@ -171,6 +176,8 @@ export function initAnnotations() {
     if (!img) return;
     updateLocal(img, { favorite: !img.favorite });
   });
+  on('annotation:rate', (img, n) => rateImage(img, n));
+  on('viewer:focus-tag', () => panel?.focusTagInput());
   on('images:annotate', (images, map) => applyAnnotations(images, map));
   on('viewer:show', (img) => renderForImage(img));
   on('viewer:closed', () => {

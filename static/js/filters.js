@@ -1,9 +1,11 @@
 /* 搜索、筛选、排序、随机与同提示词聚类 */
 
-import { state, hashString, promptKey, on, emit, savePref } from './state.js';
+import { state, hashString, on, emit, savePref } from './state.js';
 import { $, toast, aspectOf, dateValue } from './dom.js';
 import { syncURL } from './url.js';
 import { refreshDropdown } from './dropdown.js';
+import { parseSearchQuery, matchSearchQuery, describeSearchToken } from './search-syntax.js';
+import { findSamePromptImages, findSimilarPromptImages } from './similarity.js';
 
 const searchEl = $('#search');
 const searchPromptEl = $('#searchPrompt');
@@ -23,8 +25,10 @@ const randomToggle = $('#randomToggle');
 const shuffleBtn = $('#shuffleBtn');
 const resetFiltersBtn = $('#resetFilters');
 const activeFiltersEl = $('#activeFilters');
+const relatedChipEl = $('#relatedChip');
 const relatedChipText = $('#relatedChipText');
 const clearRelatedBtn = $('#clearRelated');
+const clusterModeBtns = [...document.querySelectorAll('.cluster-mode')];
 const filtersBtn = $('#filtersBtn');
 const filtersDone = $('#filtersDone');
 const filtersBackdrop = $('#filtersBackdrop');
@@ -32,7 +36,7 @@ const filtersBackdrop = $('#filtersBackdrop');
 let searchTimer = 0;
 
 export function applyFilters() {
-  const q = state.q.trim().toLowerCase();
+  const tokens = parseSearchQuery(state.q);
   const now = Date.now();
   const customDate = state.date === 'custom';
   let cutoff = 0;
@@ -57,16 +61,24 @@ export function applyFilters() {
     if (days) cutoff = now - days * 864e5;
   }
 
-  state.view = state.images.filter((img) => {
-    if (q) {
-      let hit = img.name.toLowerCase().includes(q);
-      if (!hit && state.inPrompt) {
-        hit = (img.positive || '').toLowerCase().includes(q)
-          || (img.negative || '').toLowerCase().includes(q);
-      }
-      if (!hit) return false;
+  let clusterBase = null;
+  let clusterNames = null;
+  if (state.clusterName) {
+    const base = state.images.find((img) => img.name === state.clusterName);
+    if (base) {
+      clusterBase = base;
+      const matches = state.clusterMode === 'similar'
+        ? findSimilarPromptImages(base, state.images)
+        : findSamePromptImages(base, state.images);
+      clusterNames = new Set(matches.map((m) => m.img.name));
+    } else {
+      state.clusterName = '';
     }
-    if (state.relatedPromptKey && img._pk !== state.relatedPromptKey) return false;
+  }
+
+  state.view = state.images.filter((img) => {
+    if (tokens.length && !matchSearchQuery(img, tokens, state.inPrompt)) return false;
+    if (clusterNames && !clusterNames.has(img.name)) return false;
     if (state.model && img.model !== state.model) return false;
     if (state.sampler && img.sampler !== state.sampler) return false;
     if (state.favoriteOnly && !img.favorite) return false;
@@ -94,22 +106,58 @@ export function applyFilters() {
   sortView();
   emit('view:render');
   emit('view:updated');
-  updateRelatedChip();
+  updateFilterChips(tokens, clusterBase, clusterNames);
   syncURL();
 }
 
-function updateRelatedChip() {
-  if (state.relatedPromptKey) {
-    activeFiltersEl.classList.remove('hidden');
-    relatedChipText.textContent = `同提示词 · ${state.view.length} 张`;
+function removeSearchToken(token) {
+  const next = `${state.q.slice(0, token.start)} ${state.q.slice(token.end)}`
+    .replace(/\s+/g, ' ')
+    .trim();
+  state.q = next;
+  searchEl.value = next;
+  applyFilters();
+}
+
+function updateFilterChips(tokens, clusterBase, clusterNames) {
+  const fieldTokens = tokens.filter((token) => token.type === 'field');
+  if (clusterBase) {
+    relatedChipEl.classList.remove('hidden');
+    relatedChipText.textContent = `· ${state.view.length} 张`;
+    relatedChipEl.title = state.clusterMode === 'similar'
+      ? `与 ${clusterBase.file} 提示词相似但不完全相同`
+      : `与 ${clusterBase.file} 提示词完全相同`;
+    for (const btn of clusterModeBtns) {
+      const active = btn.dataset.mode === state.clusterMode;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    }
   } else {
-    activeFiltersEl.classList.add('hidden');
+    relatedChipEl.classList.add('hidden');
   }
+  for (const chip of activeFiltersEl.querySelectorAll('.filter-chip.search-condition')) chip.remove();
+  for (const token of fieldTokens) {
+    const chip = document.createElement('span');
+    chip.className = 'filter-chip search-condition';
+    chip.title = token.raw;
+    const text = document.createElement('span');
+    text.textContent = describeSearchToken(token);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.title = '移除此搜索条件';
+    remove.setAttribute('aria-label', `移除搜索条件 ${describeSearchToken(token)}`);
+    remove.textContent = '✕';
+    remove.addEventListener('click', () => removeSearchToken(token));
+    chip.append(text, remove);
+    activeFiltersEl.append(chip);
+  }
+  const hasChips = !!clusterBase || fieldTokens.length > 0;
+  activeFiltersEl.classList.toggle('hidden', !hasChips);
 }
 
 function clearRelated() {
-  state.relatedPromptKey = '';
   state.clusterName = '';
+  state.clusterMode = 'same';
   applyFilters();
 }
 
@@ -237,8 +285,8 @@ function resetFilters({ keepSort = true } = {}) {
   state.date = 'all';
   state.dateFrom = '';
   state.dateTo = '';
-  state.relatedPromptKey = '';
   state.clusterName = '';
+  state.clusterMode = 'same';
   state.favoriteOnly = false;
   state.rating = '';
   state.tag = '';
@@ -250,11 +298,10 @@ function resetFilters({ keepSort = true } = {}) {
   applyFilters();
 }
 
-function openCluster(baseImg) {
-  const key = baseImg._pk || promptKey(baseImg.positive);
-  if (!key) return;
-  state.relatedPromptKey = key;
+function openCluster(baseImg, mode = 'same') {
+  if (!baseImg || !(baseImg.positive || baseImg.negative)) return;
   state.clusterName = baseImg.name;
+  state.clusterMode = mode === 'similar' ? 'similar' : 'same';
   state.q = '';
   state.inPrompt = false;
   state.model = '';
@@ -349,6 +396,14 @@ export function initFilters() {
 
   resetFiltersBtn.addEventListener('click', () => resetFilters());
   clearRelatedBtn.addEventListener('click', clearRelated);
+  for (const btn of clusterModeBtns) {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.mode === 'similar' ? 'similar' : 'same';
+      if (!state.clusterName || state.clusterMode === mode) return;
+      state.clusterMode = mode;
+      applyFilters();
+    });
+  }
 
   filtersBtn.addEventListener('click', () => {
     const open = document.body.classList.toggle('filters-open');
@@ -386,7 +441,9 @@ export function initFilters() {
   });
 
   on('annotations:changed', ({ tagsChanged }) => {
-    const active = state.favoriteOnly || state.rating || state.tag || state.sort === 'rating';
+    const queryUsesAnnotations = /(^|\s)-?(rating|stars|fav|favorite|tag)\s*(:|>=|<=|>|<)/i.test(state.q);
+    const active = state.favoriteOnly || state.rating || state.tag
+      || state.sort === 'rating' || queryUsesAnnotations;
     if (tagsChanged) buildTagOptions();
     if (active) applyFilters();
   });

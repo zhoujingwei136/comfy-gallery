@@ -1,11 +1,12 @@
 /* 大图查看器：信息面板、缩放拖拽、切换、全屏、下载 */
 
-import { state, promptKey, on, emit } from './state.js';
+import { state, on, emit, savePref } from './state.js';
 import {
   $, esc, toast, copyText, imageURL, downloadURL, thumbURL,
 } from './dom.js';
 import { fetchMeta, revealImage } from './api.js';
 import { MetadataView } from './components/metadata-view.js';
+import { findSamePromptImages, findSimilarPromptImages } from './similarity.js';
 import { syncURL } from './url.js';
 
 const viewerEl = $('#viewer');
@@ -28,7 +29,15 @@ const relatedSection = $('#relatedSection');
 const relatedCount = $('#relatedCount');
 const relatedStrip = $('#relatedStrip');
 const relatedViewAll = $('#relatedViewAll');
+const relatedTabBtns = [...document.querySelectorAll('.related-tab')];
 const comparePickBtn = $('#comparePickBtn');
+const slideshowCtl = $('#slideshowCtl');
+const slideshowBtn = $('#slideshowBtn');
+const slideshowOptsBtn = $('#slideshowOptsBtn');
+const slideshowMenu = $('#slideshowMenu');
+const slideshowIntervals = $('#slideshowIntervals');
+const slideshowShuffle = $('#slideshowShuffle');
+const slideshowFavOnly = $('#slideshowFavOnly');
 
 const metadataView = new MetadataView({
   promptIds: { positive: 'positivePrompt', negative: 'negativePrompt' },
@@ -41,6 +50,19 @@ let imageOnlyMode = false;
 let rawCache = null;
 const preloaded = new Map();
 
+let relatedMode = 'same';
+let slideshowPlaying = false;
+let slideshowTimer = 0;
+let slideshowBaseList = null;
+let slideshowAutoImmersive = false;
+let slideshowMenuOpen = false;
+const savedSlideshowInterval = parseInt(localStorage.getItem('cg.slideshowInterval'), 10);
+const slideshowPrefs = {
+  interval: Number.isFinite(savedSlideshowInterval) ? Math.min(60, Math.max(1, savedSlideshowInterval)) : 3,
+  shuffle: localStorage.getItem('cg.slideshowShuffle') === '1',
+  favOnly: localStorage.getItem('cg.slideshowFavOnly') === '1',
+};
+
 /* ------------------------------- 查看器 ----------------------------- */
 
 function currentImage() {
@@ -49,6 +71,7 @@ function currentImage() {
 }
 
 function displayViewer() {
+  closeSlideshowMenu();
   viewerEl.classList.remove('hidden');
   document.body.style.overflow = 'hidden';
   showCurrent();
@@ -101,6 +124,8 @@ function openPendingDeepLink() {
 
 function closeViewer() {
   const wasImageOnly = imageOnlyMode;
+  stopSlideshow({ restoreList: false, restoreImmersive: false });
+  closeSlideshowMenu();
   resetZoom();
   viewerEl.classList.remove('immersive', 'image-only');
   updateFullscreenUI();
@@ -113,7 +138,7 @@ function closeViewer() {
   imageOnlyMode = false;
   viewerList = null;
   viewerIndex = -1;
-  metadataView.resetPromptExpansion();
+  metadataView.resetExpansion();
   if (!wasImageOnly && state.openImageName) {
     state.openImageName = '';
     syncURL();
@@ -142,6 +167,7 @@ function showCurrent() {
   downloadBtn.removeAttribute('aria-disabled');
 
   resetZoom();
+  clearTouchTap();
   viewerLoading.classList.remove('hidden');
   viewerImg.classList.remove('loaded');
   viewerImg.alt = img.file;
@@ -156,7 +182,7 @@ function showCurrent() {
     toast('图片加载失败');
   };
 
-  metadataView.setImage(img, null, { keepPromptExpansion: true });
+  metadataView.setImage(img, null, { keepExpansion: true });
   renderRelated(img);
   emit('viewer:show', img);
   rawCache = null;
@@ -187,12 +213,144 @@ function nav(delta) {
   showCurrent();
 }
 
+/* ----------------------------- 幻灯片 ------------------------------- */
+
+function syncSlideshowPrefsUI() {
+  if (slideshowIntervals) {
+    for (const btn of slideshowIntervals.querySelectorAll('[data-interval]')) {
+      const on = Number(btn.dataset.interval) === slideshowPrefs.interval;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+  if (slideshowShuffle) slideshowShuffle.checked = slideshowPrefs.shuffle;
+  if (slideshowFavOnly) slideshowFavOnly.checked = slideshowPrefs.favOnly;
+}
+
+function syncSlideshowUI() {
+  syncSlideshowPrefsUI();
+  if (!slideshowBtn) return;
+  slideshowBtn.classList.toggle('playing', slideshowPlaying);
+  slideshowBtn.title = slideshowPlaying ? '暂停幻灯片（P）' : '幻灯片播放（P）';
+  slideshowBtn.setAttribute('aria-label', slideshowPlaying ? '暂停幻灯片' : '幻灯片播放');
+}
+
+function openSlideshowMenu() {
+  if (!slideshowMenu) return;
+  slideshowMenuOpen = true;
+  slideshowMenu.classList.remove('hidden');
+  slideshowOptsBtn?.setAttribute('aria-expanded', 'true');
+}
+
+function closeSlideshowMenu() {
+  if (!slideshowMenu) return;
+  slideshowMenuOpen = false;
+  slideshowMenu.classList.add('hidden');
+  slideshowOptsBtn?.setAttribute('aria-expanded', 'false');
+}
+
+function scheduleSlideshow() {
+  clearTimeout(slideshowTimer);
+  slideshowTimer = 0;
+  if (!slideshowPlaying) return;
+  slideshowTimer = setTimeout(() => {
+    slideshowTimer = 0;
+    if (!slideshowPlaying) return;
+    if (viewerEl.classList.contains('hidden')) {
+      stopSlideshow({ restoreList: false, restoreImmersive: false });
+      return;
+    }
+    const list = viewerList || state.view;
+    if (list && list.length > 1) nav(1);
+    scheduleSlideshow();
+  }, slideshowPrefs.interval * 1000);
+}
+
+function startSlideshow() {
+  if (imageOnlyMode || viewerEl.classList.contains('hidden')) return;
+  const base = viewerList || state.view;
+  const current = currentImage();
+  if (!base || !base.length || !current) return;
+
+  let list = base.slice();
+  if (slideshowPrefs.favOnly) list = list.filter((img) => img.favorite);
+  if (!list.length) {
+    toast(slideshowPrefs.favOnly ? '没有已收藏的图片可播放' : '没有可播放的图片');
+    return;
+  }
+  if (slideshowPrefs.shuffle) {
+    for (let i = list.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [list[i], list[j]] = [list[j], list[i]];
+    }
+    const currentIdx = list.findIndex((img) => img.name === current.name);
+    if (currentIdx > 0) list.unshift(list.splice(currentIdx, 1)[0]);
+  }
+
+  slideshowBaseList = base;
+  viewerList = list;
+  const idx = list.findIndex((img) => img.name === current.name);
+  viewerIndex = idx >= 0 ? idx : 0;
+  slideshowPlaying = true;
+  if (viewerList[viewerIndex].name !== current.name) {
+    showCurrent();
+  } else {
+    viewerPos.textContent = `${viewerIndex + 1} / ${viewerList.length}`;
+  }
+  if (!viewerEl.classList.contains('immersive')) {
+    viewerEl.classList.add('immersive');
+    updateFullscreenUI();
+    slideshowAutoImmersive = true;
+  } else {
+    slideshowAutoImmersive = false;
+  }
+  syncSlideshowUI();
+  scheduleSlideshow();
+}
+
+function stopSlideshow({ restoreList = true, restoreImmersive = true } = {}) {
+  const wasPlaying = slideshowPlaying;
+  clearTimeout(slideshowTimer);
+  slideshowTimer = 0;
+  slideshowPlaying = false;
+  if (wasPlaying && restoreList && slideshowBaseList) {
+    const cur = currentImage();
+    viewerList = slideshowBaseList;
+    if (cur) {
+      const idx = viewerList.findIndex((img) => img.name === cur.name);
+      if (idx >= 0) viewerIndex = idx;
+    }
+    const total = (viewerList || []).length;
+    if (viewerPos && total) viewerPos.textContent = `${viewerIndex + 1} / ${total}`;
+  }
+  slideshowBaseList = null;
+  if (restoreImmersive && slideshowAutoImmersive && !viewerEl.classList.contains('hidden')) {
+    viewerEl.classList.remove('immersive');
+    updateFullscreenUI();
+  }
+  slideshowAutoImmersive = false;
+  syncSlideshowUI();
+}
+
+function toggleSlideshow() {
+  if (slideshowPlaying) stopSlideshow();
+  else startSlideshow();
+}
+
+function restartSlideshowIfPlaying() {
+  syncSlideshowPrefsUI();
+  if (!slideshowPlaying) return;
+  stopSlideshow({ restoreList: true, restoreImmersive: true });
+  startSlideshow();
+}
+
 /* ---------------------------- 放大与拖拽 ---------------------------- */
 
 const SAFE_TOP = 54;
 let zoomed = false;
 let zoomPan = { x: 0, y: 0 };
 let zoomSize = { w: 0, h: 0, iw: 0, ih: 0 };
+let zoomScale = 1;
 let dragState = null;
 let suppressImageClick = false;
 let zoomResizeTimer = 0;
@@ -205,6 +363,7 @@ function updateZoomButton() {
 
 function resetZoom() {
   zoomed = false;
+  zoomScale = 1;
   dragState = null;
   viewerStage.classList.remove('zoomed', 'dragging');
   viewerImg.classList.remove('zoomed');
@@ -224,23 +383,30 @@ function setZoomPan() {
   viewerImg.style.transform = `translate(${zoomPan.x}px, ${zoomPan.y}px)`;
 }
 
-function applyZoom() {
+function getCoverSize() {
   const nw = viewerImg.naturalWidth;
   const nh = viewerImg.naturalHeight;
-  if (!nw || !nh) return;
+  if (!nw || !nh) return null;
   const w = viewerStage.clientWidth;
   const h = Math.max(120, viewerStage.clientHeight - SAFE_TOP);
   const scale = Math.max(w / nw, h / nh);
-  const iw = Math.round(nw * scale);
-  const ih = Math.round(nh * scale);
-  zoomSize = { w, h, iw, ih };
+  return { w, h, iw: Math.round(nw * scale), ih: Math.round(nh * scale) };
+}
+
+function applyZoom(scale = 1) {
+  const cover = getCoverSize();
+  if (!cover) return;
+  zoomScale = scale;
+  const iw = Math.round(cover.iw * scale);
+  const ih = Math.round(cover.ih * scale);
+  zoomSize = { w: cover.w, h: cover.h, iw, ih };
   viewerImg.style.width = `${iw}px`;
   viewerImg.style.height = `${ih}px`;
   viewerImg.style.maxWidth = 'none';
   viewerImg.style.maxHeight = 'none';
   viewerImg.style.left = '0px';
   viewerImg.style.top = `${SAFE_TOP}px`;
-  zoomPan = { x: (w - iw) / 2, y: (h - ih) / 2 };
+  zoomPan = { x: (cover.w - iw) / 2, y: (cover.h - ih) / 2 };
   setZoomPan();
   zoomed = true;
   viewerStage.classList.add('zoomed');
@@ -251,7 +417,7 @@ function applyZoom() {
 
 function zoomIn() {
   if (zoomed || !viewerImg.naturalWidth) return;
-  applyZoom();
+  applyZoom(1);
   zoomBtn.classList.add('visible');
 }
 
@@ -292,33 +458,49 @@ function endDrag(e) {
   }
 }
 
-/* --------------------------- 元数据与同提示词 ------------------------ */
+/* --------------------------- 元数据与提示词聚类 ---------------------- */
+
+function syncRelatedTabs() {
+  for (const btn of relatedTabBtns) {
+    const active = btn.dataset.mode === relatedMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  }
+}
 
 function renderRelated(img) {
-  const key = img._pk || promptKey(img.positive);
-  if (!key) {
+  syncRelatedTabs();
+  if (!img || (!String(img.positive || '').trim() && !String(img.negative || '').trim())) {
     relatedSection.classList.add('hidden');
     return;
   }
-  const matches = state.images.filter((x) => (x._pk || promptKey(x.positive)) === key);
+  const isSimilar = relatedMode === 'similar';
+  const matches = isSimilar
+    ? findSimilarPromptImages(img, state.images)
+    : findSamePromptImages(img, state.images);
   relatedSection.classList.remove('hidden');
   relatedCount.textContent = `共 ${matches.length} 张`;
   relatedViewAll.classList.toggle('hidden', matches.length <= 1);
   relatedStrip.innerHTML = '';
 
-  const others = matches.filter((x) => x.name !== img.name).slice(0, 6);
+  const others = matches.filter((m) => m.img.name !== img.name).slice(0, 6);
   if (!others.length) {
     const empty = document.createElement('div');
     empty.className = 'related-empty';
-    empty.textContent = '暂无其他同提示词图片';
+    empty.textContent = isSimilar
+      ? '暂无其他相似提示词图片（已排除相同提示词）'
+      : '暂无其他相同提示词图片';
     relatedStrip.appendChild(empty);
     return;
   }
-  for (const item of others) {
+  for (const { img: item, score } of others) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'related-thumb';
-    btn.title = item.file;
+    const pct = (Math.round(score * 1000) / 10).toString();
+    btn.title = isSimilar
+      ? `${item.file} · 相似度 ${pct}%`
+      : item.file;
     btn.setAttribute('aria-label', item.file);
     const thumb = document.createElement('img');
     thumb.loading = 'lazy';
@@ -326,7 +508,7 @@ function renderRelated(img) {
     thumb.src = thumbURL(item);
     thumb.alt = '';
     btn.appendChild(thumb);
-    btn.addEventListener('click', () => emit('cluster:open', img));
+    btn.addEventListener('click', () => emit('viewer:open-name', item.name));
     relatedStrip.appendChild(btn);
   }
 }
@@ -358,7 +540,7 @@ async function loadRaw() {
 function updateFullscreenUI() {
   const on = viewerEl.classList.contains('immersive');
   fullscreenBtn.classList.toggle('is-full', !!on);
-  const label = on ? '退出全屏（F）' : '全屏（F）';
+  const label = on ? '退出全屏（Shift+F）' : '全屏（Shift+F）';
   fullscreenBtn.title = label;
   fullscreenBtn.setAttribute('aria-label', on ? '退出全屏' : '全屏');
   // 退出沉浸模式后信息面板重新可见，重新测量提示词是否需要折叠按钮
@@ -366,13 +548,13 @@ function updateFullscreenUI() {
     requestAnimationFrame(() => {
       if (viewerEl.classList.contains('immersive') || viewerEl.classList.contains('hidden')) return;
       const img = currentImage();
-      if (img) metadataView.setImage(img, null, { keepPromptExpansion: true });
+      if (img) metadataView.setImage(img, null, { keepExpansion: true });
     });
   }
   // 预览区尺寸变了，放大状态下重新计算铺满比例
   if (zoomed) {
     setTimeout(() => {
-      if (zoomed) applyZoom();
+      if (zoomed) applyZoom(zoomScale);
     }, 140);
   }
 }
@@ -381,6 +563,133 @@ function toggleViewerFullscreen() {
   // 始终使用网页内沉浸模式，避免 Safari 把元素全屏开成新窗口/Space
   viewerEl.classList.toggle('immersive');
   updateFullscreenUI();
+}
+
+/* ---------------------------- 触屏手势 ---------------------------- */
+
+const touchPointers = new Map();
+let touchStart = null;
+let pinchState = null;
+let lastTouchTap = null;
+let tapTimer = 0;
+
+function clearTouchTap() {
+  clearTimeout(tapTimer);
+  tapTimer = 0;
+  lastTouchTap = null;
+}
+
+function applyPinchZoom(scale, mid) {
+  if (!pinchState) return;
+  const { cover } = pinchState;
+  if (scale <= 1.01) {
+    if (zoomed) zoomOut();
+    zoomScale = 1;
+    return;
+  }
+  if (!zoomed) {
+    zoomed = true;
+    viewerStage.classList.add('zoomed');
+    viewerImg.classList.add('zoomed');
+    viewerImg.style.maxWidth = 'none';
+    viewerImg.style.maxHeight = 'none';
+    viewerImg.style.left = '0px';
+    viewerImg.style.top = `${SAFE_TOP}px`;
+    updateZoomButton();
+    zoomBtn.classList.add('visible');
+  }
+  zoomScale = Math.min(4, scale);
+  const iw = Math.round(cover.iw * zoomScale);
+  const ih = Math.round(cover.ih * zoomScale);
+  zoomSize = { w: cover.w, h: cover.h, iw, ih };
+  viewerImg.style.width = `${iw}px`;
+  viewerImg.style.height = `${ih}px`;
+  const rect = viewerStage.getBoundingClientRect();
+  const lx = mid.x - rect.left;
+  const ly = mid.y - rect.top - SAFE_TOP;
+  zoomPan.x = lx - pinchState.normX * iw;
+  zoomPan.y = ly - pinchState.normY * ih;
+  setZoomPan();
+  positionZoomButton();
+}
+
+function startPinch() {
+  const pts = [...touchPointers.values()];
+  if (pts.length < 2) return;
+  const [p0, p1] = pts;
+  const dist = Math.max(1, Math.hypot(p0.x - p1.x, p0.y - p1.y));
+  const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
+  const cover = getCoverSize();
+  if (!cover) return;
+  const scale = zoomed ? zoomScale : 1;
+  const startW = cover.iw * scale;
+  const startH = cover.ih * scale;
+  const pan = zoomed
+    ? { x: zoomPan.x, y: zoomPan.y }
+    : { x: (cover.w - startW) / 2, y: (cover.h - startH) / 2 };
+  const rect = viewerStage.getBoundingClientRect();
+  const lx = mid.x - rect.left;
+  const ly = mid.y - rect.top - SAFE_TOP;
+  pinchState = {
+    dist,
+    scale,
+    cover,
+    normX: (lx - pan.x) / Math.max(1, startW),
+    normY: (ly - pan.y) / Math.max(1, startH),
+  };
+}
+
+function handleTouchTap(e) {
+  const now = performance.now();
+  if (lastTouchTap && now - lastTouchTap.time < 300
+    && Math.hypot(e.clientX - lastTouchTap.x, e.clientY - lastTouchTap.y) < 32) {
+    clearTouchTap();
+    if (!zoomed) zoomIn();
+    else zoomOut();
+    return;
+  }
+  clearTouchTap();
+  lastTouchTap = { time: now, x: e.clientX, y: e.clientY };
+  tapTimer = setTimeout(() => {
+    tapTimer = 0;
+    lastTouchTap = null;
+    if (viewerEl.classList.contains('hidden')) return;
+    toggleZoom();
+  }, 260);
+}
+
+function handleTouchPointerEnd(e, cancelled = false) {
+  if (!touchPointers.has(e.pointerId)) return;
+  const start = touchStart;
+  const wasPinching = !!pinchState;
+  const dragMoved = !!dragState?.moved;
+  touchPointers.delete(e.pointerId);
+  try { viewerImg.releasePointerCapture(e.pointerId); } catch { /* 忽略 */ }
+
+  if (wasPinching) {
+    if (touchPointers.size < 2) {
+      pinchState = null;
+      if (zoomed && zoomScale <= 1.01) zoomOut();
+      if (!cancelled) {
+        suppressImageClick = true;
+        setTimeout(() => { suppressImageClick = false; }, 350);
+      }
+    }
+    return;
+  }
+
+  if (dragState) {
+    dragState = null;
+    viewerStage.classList.remove('dragging');
+  }
+  if (start && start.id === e.pointerId) {
+    touchStart = null;
+    if (cancelled) return;
+    const moved = dragMoved || start.moved;
+    suppressImageClick = true;
+    setTimeout(() => { suppressImageClick = false; }, 350);
+    if (!moved) handleTouchTap(e);
+  }
 }
 
 /* ------------------------------- 事件 ------------------------------- */
@@ -415,8 +724,15 @@ export function initViewer() {
 
   relatedViewAll.addEventListener('click', () => {
     const img = currentImage();
-    if (img) emit('cluster:open', img);
+    if (img) emit('cluster:open', img, relatedMode);
   });
+  for (const btn of relatedTabBtns) {
+    btn.addEventListener('click', () => {
+      relatedMode = btn.dataset.mode === 'similar' ? 'similar' : 'same';
+      const img = currentImage();
+      if (img) renderRelated(img);
+    });
+  }
 
   viewerImg.addEventListener('mouseenter', () => {
     if (!viewerImg.naturalWidth) return;
@@ -449,6 +765,25 @@ export function initViewer() {
   });
 
   viewerImg.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch') {
+      touchPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try { viewerImg.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
+      if (touchPointers.size === 1) {
+        touchStart = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+        if (zoomed) {
+          dragState = { sx: e.clientX, sy: e.clientY, px: zoomPan.x, py: zoomPan.y, moved: false };
+          viewerStage.classList.add('dragging');
+        }
+      } else if (touchPointers.size === 2) {
+        if (touchStart) touchStart.moved = true;
+        if (dragState) {
+          dragState = null;
+          viewerStage.classList.remove('dragging');
+        }
+        startPinch();
+      }
+      return;
+    }
     if (!zoomed || e.button !== 0) return;
     dragState = { sx: e.clientX, sy: e.clientY, px: zoomPan.x, py: zoomPan.y, moved: false };
     viewerStage.classList.add('dragging');
@@ -456,7 +791,27 @@ export function initViewer() {
   });
 
   viewerImg.addEventListener('pointermove', (e) => {
-    if (!dragState) {
+    if (e.pointerType === 'touch') {
+      const point = touchPointers.get(e.pointerId);
+      if (point) {
+        point.x = e.clientX;
+        point.y = e.clientY;
+      }
+      if (touchStart && touchStart.id === e.pointerId && !touchStart.moved) {
+        if (Math.hypot(e.clientX - touchStart.x, e.clientY - touchStart.y) > 8) {
+          touchStart.moved = true;
+        }
+      }
+      if (pinchState && touchPointers.size >= 2) {
+        const pts = [...touchPointers.values()];
+        const [p0, p1] = pts;
+        const dist = Math.max(1, Math.hypot(p0.x - p1.x, p0.y - p1.y));
+        const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
+        applyPinchZoom(pinchState.scale * (dist / pinchState.dist), mid);
+        return;
+      }
+      if (!dragState) return;
+    } else if (!dragState) {
       if (e.pointerType === 'mouse' && !zoomBtn.classList.contains('visible')) {
         positionZoomButton();
         zoomBtn.classList.add('visible');
@@ -471,8 +826,14 @@ export function initViewer() {
     setZoomPan();
   });
 
-  viewerImg.addEventListener('pointerup', endDrag);
-  viewerImg.addEventListener('pointercancel', endDrag);
+  viewerImg.addEventListener('pointerup', (e) => {
+    if (e.pointerType === 'touch') handleTouchPointerEnd(e, false);
+    else endDrag(e);
+  });
+  viewerImg.addEventListener('pointercancel', (e) => {
+    if (e.pointerType === 'touch') handleTouchPointerEnd(e, true);
+    else endDrag(e);
+  });
 
   // 触控板双指滑动 / 鼠标滚轮：放大时平移，未放大时左右切换
   // 一次连续手势（包括惯性阶段）最多切换一张，静默 220ms 后视为手势结束
@@ -528,7 +889,7 @@ export function initViewer() {
   window.addEventListener('resize', () => {
     clearTimeout(zoomResizeTimer);
     zoomResizeTimer = setTimeout(() => {
-      if (zoomed) applyZoom();
+      if (zoomed) applyZoom(zoomScale);
       if (zoomBtn.classList.contains('visible')) positionZoomButton();
     }, 120);
   });
@@ -542,6 +903,42 @@ export function initViewer() {
     const img = currentImage();
     if (img) emit('compare:start', img);
   });
+
+  slideshowBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeSlideshowMenu();
+    toggleSlideshow();
+  });
+  slideshowOptsBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (slideshowMenuOpen) closeSlideshowMenu();
+    else openSlideshowMenu();
+  });
+  slideshowIntervals?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-interval]');
+    if (!btn) return;
+    const value = Number(btn.dataset.interval);
+    if (!Number.isFinite(value)) return;
+    slideshowPrefs.interval = Math.min(60, Math.max(1, value));
+    savePref('cg.slideshowInterval', slideshowPrefs.interval);
+    syncSlideshowPrefsUI();
+    if (slideshowPlaying) scheduleSlideshow();
+  });
+  slideshowShuffle?.addEventListener('change', () => {
+    slideshowPrefs.shuffle = slideshowShuffle.checked;
+    savePref('cg.slideshowShuffle', slideshowPrefs.shuffle ? '1' : '0');
+    restartSlideshowIfPlaying();
+  });
+  slideshowFavOnly?.addEventListener('change', () => {
+    slideshowPrefs.favOnly = slideshowFavOnly.checked;
+    savePref('cg.slideshowFavOnly', slideshowPrefs.favOnly ? '1' : '0');
+    restartSlideshowIfPlaying();
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (!slideshowMenuOpen) return;
+    if (slideshowCtl && slideshowCtl.contains(e.target)) return;
+    closeSlideshowMenu();
+  }, true);
 
   rawDetails.addEventListener('toggle', () => {
     if (rawDetails.open) loadRaw();
@@ -563,19 +960,72 @@ export function initViewer() {
     // 筛选抽屉打开时，Esc 交给筛选模块处理
     if (e.key === 'Escape' && document.body.classList.contains('filters-open')) return;
 
-    const inField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+    const active = document.activeElement;
+    const inField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(active?.tagName) || !!active?.isContentEditable;
     const viewerOpen = !viewerEl.classList.contains('hidden');
     if (!viewerOpen) return;
 
-    if (e.key === 'Escape') { e.preventDefault(); closeViewer(); }
-    else if (e.key === 'ArrowLeft' && !inField) { e.preventDefault(); nav(-1); }
-    else if (e.key === 'ArrowRight' && !inField) { e.preventDefault(); nav(1); }
-    else if ((e.key === 'f' || e.key === 'F') && !inField) {
+    if (e.key === 'Escape') {
       e.preventDefault();
-      if (imageOnlyMode) closeViewer();
-      else toggleViewerFullscreen();
+      if (slideshowMenuOpen) closeSlideshowMenu();
+      else closeViewer();
+      return;
+    }
+
+    // Cmd/Ctrl+C：没有选中文字时复制当前正向提示词
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c' && !inField) {
+      const selection = window.getSelection?.()?.toString?.() || '';
+      if (selection.trim()) return;
+      const img = currentImage();
+      if (img && !imageOnlyMode) {
+        e.preventDefault();
+        copyText(img.positive || '');
+      }
+      return;
+    }
+
+    if (inField) return;
+    const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
+
+    if (e.key === 'ArrowLeft') { e.preventDefault(); nav(-1); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); nav(1); }
+    else if ((e.key === 'f' || e.key === 'F') && plain) {
+      e.preventDefault();
+      if (imageOnlyMode) {
+        closeViewer();
+      } else if (e.shiftKey) {
+        toggleViewerFullscreen();
+      } else {
+        const img = currentImage();
+        if (img) {
+          const nextFav = !img.favorite;
+          emit('annotation:toggle-favorite', img);
+          toast(nextFav ? '已收藏' : '已取消收藏');
+        }
+      }
+    } else if ((e.key === 'p' || e.key === 'P') && plain) {
+      e.preventDefault();
+      if (!imageOnlyMode) toggleSlideshow();
+    } else if (!imageOnlyMode && plain && /^[1-5]$/.test(e.key)) {
+      e.preventDefault();
+      const img = currentImage();
+      if (img) {
+        const n = Number(e.key);
+        const clearing = (Number(img.rating) || 0) === n;
+        emit('annotation:rate', img, n);
+        toast(clearing ? '已清除评分' : `${n} 星`);
+      }
+    } else if (!imageOnlyMode && plain && (e.key === 't' || e.key === 'T')) {
+      e.preventDefault();
+      if (viewerEl.classList.contains('immersive')) toggleViewerFullscreen();
+      requestAnimationFrame(() => emit('viewer:focus-tag'));
+    } else if (!imageOnlyMode && plain && (e.key === 'c' || e.key === 'C')) {
+      e.preventDefault();
+      const img = currentImage();
+      if (img) emit('compare:start', img);
     }
   });
 
   updateFullscreenUI();
+  syncSlideshowUI();
 }

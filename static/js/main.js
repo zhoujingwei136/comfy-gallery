@@ -11,6 +11,9 @@ import { initSettings } from './settings.js';
 import { initNewImages } from './new-images.js';
 import { initAnnotations } from './annotations.js';
 import { initCompare } from './compare.js';
+import { initTimeline } from './timeline.js';
+import { initStats } from './stats.js';
+import { initBackToTop } from './back-to-top.js';
 import { initData, loadImages } from './data.js';
 import { refreshIndex } from './api.js';
 
@@ -20,12 +23,15 @@ enhanceAllSelects();
 
 initData();
 initGallery();
+initTimeline();
 initViewer();
 initAnnotations();
 initSettings();
 initFilters();
 initNewImages();
 initCompare();
+initStats();
+initBackToTop();
 
 const refreshBtn = $('#refreshBtn');
 refreshBtn.addEventListener('click', async () => {

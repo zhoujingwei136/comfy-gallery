@@ -35,7 +35,7 @@
 
   <div class="searchbox">
     <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-    <input id="search" type="search" placeholder="搜索文件名…" autocomplete="off" spellcheck="false">
+    <input id="search" type="search" placeholder="搜索文件名，或 model: / seed: / tag: …" autocomplete="off" spellcheck="false" title='搜索语法：model:xx sampler:xx scheduler:xx steps>=20 cfg<10 seed:xx tag:xx lora:xx rating>=4 fav:1 orient:portrait prompt:"关键词" negative:"关键词"，前缀 - 表示排除，普通词默认匹配文件名（打开「含提示词」后也匹配正负提示词）'>
     <label class="switch" title="同时在正/负提示词中搜索">
       <input type="checkbox" id="searchPrompt" role="switch">
       <span class="switch-track" aria-hidden="true"></span>
@@ -45,80 +45,100 @@
   </div>
 
   <div class="controls">
-    <div class="ctl">
-      <span>排序</span>
-      <select id="sortBy">
-        <option value="mtime">生成时间</option>
-        <option value="name">文件名</option>
-        <option value="size">文件大小</option>
-        <option value="pixels">分辨率</option>
-        <option value="rating">我的评分</option>
-      </select>
-    </div>
-    <button id="orderBtn" class="icon-btn order" title="切换升序 / 降序">↓</button>
-
-    <select id="modelFilter" class="filter" title="按模型过滤"><option value="">全部模型</option></select>
-    <select id="samplerFilter" class="filter" title="按采样器过滤"><option value="">全部采样器</option></select>
-    <select id="orientFilter" class="filter" title="按画面方向过滤">
-      <option value="">全部方向</option>
-      <option value="portrait">竖图</option>
-      <option value="landscape">横图</option>
-      <option value="square">近似方形</option>
-    </select>
-    <select id="dateFilter" class="filter" title="按生成时间过滤">
-      <option value="all">全部时间</option>
-      <option value="today">今天</option>
-      <option value="3d">近三天</option>
-      <option value="5d">近五天</option>
-      <option value="7d">最近 7 天</option>
-      <option value="15d">近半月</option>
-      <option value="30d">最近 30 天</option>
-      <option value="365d">最近一年</option>
-      <option value="custom">自定义日期…</option>
-    </select>
-    <div class="date-range hidden" id="dateRange">
-      <input type="date" id="dateFrom" title="开始日期" aria-label="开始日期">
-      <span class="dash">–</span>
-      <input type="date" id="dateTo" title="结束日期" aria-label="结束日期">
+    <div class="filter-group" role="group" aria-label="排序">
+      <span class="group-label">排序</span>
+      <div class="group-body">
+        <select id="sortBy" title="排序方式">
+          <option value="mtime">生成时间</option>
+          <option value="name">文件名</option>
+          <option value="size">文件大小</option>
+          <option value="pixels">分辨率</option>
+          <option value="rating">我的评分</option>
+        </select>
+        <button id="orderBtn" class="icon-btn order" title="切换升序 / 降序">↓</button>
+        <label class="switch" title="在当前筛选结果中随机显示">
+          <input type="checkbox" id="randomToggle" role="switch">
+          <span class="switch-track" aria-hidden="true"></span>
+          <span class="switch-label">随机</span>
+        </label>
+        <button id="shuffleBtn" class="icon-btn shuffle hidden" type="button" title="换一批随机顺序">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3.2c4.6 0 7.2 12 11.3 12H21"/><path d="M3 18h3.2c1.7 0 3.1-1.6 4.3-3.6M14.5 7.6C15.7 6.6 16.9 6 18.2 6H21"/><path d="M18 3l3 3-3 3M18 15l3 3-3 3"/></svg>
+        </button>
+      </div>
     </div>
 
-    <label class="switch" title="只显示已收藏的图片">
-      <input type="checkbox" id="favOnly" role="switch">
-      <span class="switch-track" aria-hidden="true"></span>
-      <span class="switch-label">仅收藏</span>
-    </label>
-    <select id="ratingFilter" class="filter" title="按我的评分过滤">
-      <option value="">全部评分</option>
-      <option value="4">4 星及以上</option>
-      <option value="3">3 星及以上</option>
-      <option value="2">2 星及以上</option>
-      <option value="1">1 星及以上</option>
-      <option value="unrated">未评分</option>
-    </select>
-    <select id="tagFilter" class="filter" title="按标签过滤"><option value="">全部标签</option></select>
+    <div class="filter-group" role="group" aria-label="生成信息">
+      <span class="group-label">生成信息</span>
+      <div class="group-body">
+        <select id="modelFilter" class="filter" title="按模型过滤"><option value="">全部模型</option></select>
+        <select id="samplerFilter" class="filter" title="按采样器过滤"><option value="">全部采样器</option></select>
+        <select id="orientFilter" class="filter" title="按画面方向过滤">
+          <option value="">全部方向</option>
+          <option value="portrait">竖图</option>
+          <option value="landscape">横图</option>
+          <option value="square">近似方形</option>
+        </select>
+        <select id="dateFilter" class="filter" title="按生成时间过滤">
+          <option value="all">全部时间</option>
+          <option value="today">今天</option>
+          <option value="3d">近三天</option>
+          <option value="5d">近五天</option>
+          <option value="7d">最近 7 天</option>
+          <option value="15d">近半月</option>
+          <option value="30d">最近 30 天</option>
+          <option value="365d">最近一年</option>
+          <option value="custom">自定义日期…</option>
+        </select>
+        <div class="date-range hidden" id="dateRange">
+          <input type="date" id="dateFrom" title="开始日期" aria-label="开始日期">
+          <span class="dash">–</span>
+          <input type="date" id="dateTo" title="结束日期" aria-label="结束日期">
+        </div>
+      </div>
+    </div>
 
-    <button id="resetFilters" class="ghost-btn" title="清除所有筛选条件">重置</button>
+    <div class="filter-group" role="group" aria-label="我的整理">
+      <span class="group-label">我的整理</span>
+      <div class="group-body">
+        <label class="switch" title="只显示已收藏的图片">
+          <input type="checkbox" id="favOnly" role="switch">
+          <span class="switch-track" aria-hidden="true"></span>
+          <span class="switch-label">仅收藏</span>
+        </label>
+        <select id="ratingFilter" class="filter" title="按我的评分过滤">
+          <option value="">全部评分</option>
+          <option value="4">4 星及以上</option>
+          <option value="3">3 星及以上</option>
+          <option value="2">2 星及以上</option>
+          <option value="1">1 星及以上</option>
+          <option value="unrated">未评分</option>
+        </select>
+        <select id="tagFilter" class="filter" title="按标签过滤"><option value="">全部标签</option></select>
+      </div>
+    </div>
 
-    <span class="ctl-divider" aria-hidden="true"></span>
+    <div class="filter-group" role="group" aria-label="显示">
+      <span class="group-label">显示</span>
+      <div class="group-body">
+        <label class="size-ctl" title="调整瀑布流缩略图大小">
+          <span>大小</span>
+          <input type="range" id="tileSize" min="120" max="420" step="10" value="252" aria-label="缩略图大小">
+        </label>
+      </div>
+    </div>
 
-    <label class="size-ctl" title="调整瀑布流缩略图大小">
-      <span>大小</span>
-      <input type="range" id="tileSize" min="120" max="420" step="10" value="252" aria-label="缩略图大小">
-    </label>
-    <label class="switch" title="在当前筛选结果中随机显示">
-      <input type="checkbox" id="randomToggle" role="switch">
-      <span class="switch-track" aria-hidden="true"></span>
-      <span class="switch-label">随机</span>
-    </label>
-    <button id="shuffleBtn" class="icon-btn shuffle hidden" type="button" title="换一批随机顺序">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3.2c4.6 0 7.2 12 11.3 12H21"/><path d="M3 18h3.2c1.7 0 3.1-1.6 4.3-3.6M14.5 7.6C15.7 6.6 16.9 6 18.2 6H21"/><path d="M18 3l3 3-3 3M18 15l3 3-3 3"/></svg>
-    </button>
-    <button id="filtersDone" class="primary-btn filters-done" type="button">完成</button>
+    <div class="controls-tail">
+      <button id="resetFilters" class="ghost-btn" title="清除所有筛选条件">重置</button>
+      <button id="filtersDone" class="primary-btn filters-done" type="button">完成</button>
+    </div>
   </div>
 
   <div class="actions">
     <button id="filtersBtn" class="icon-btn filters-btn" type="button" title="筛选" aria-label="筛选" aria-expanded="false">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+    </button>
+    <button id="statsBtn" class="icon-btn stats-btn" type="button" title="图库统计" aria-label="图库统计">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V11M10 20V4M16 20v-7M21 20H3"/></svg>
     </button>
     <button id="compareBtn" class="icon-btn compare-btn" type="button" title="选择两张图片对比" aria-label="对比图片" aria-pressed="false">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="7.5" height="14" rx="1.6"/><rect x="13.5" y="5" width="7.5" height="14" rx="1.6"/></svg>
@@ -139,11 +159,19 @@
 
 <div id="filtersBackdrop" class="filters-backdrop"></div>
 
-<div id="activeFilters" class="active-filters hidden">
-  <span class="filter-chip">
-    <span id="relatedChipText"></span>
-    <button id="clearRelated" type="button" title="清除同提示词筛选" aria-label="清除同提示词筛选">✕</button>
-  </span>
+<div id="stickyFilters" class="sticky-filters">
+  <div id="activeFilters" class="active-filters hidden">
+    <span class="filter-chip cluster-chip" id="relatedChip">
+      <span class="cluster-modes" id="clusterModes" role="tablist" aria-label="提示词匹配方式">
+        <button type="button" class="cluster-mode active" data-mode="same" role="tab" aria-selected="true">相同提示词</button>
+        <button type="button" class="cluster-mode" data-mode="similar" role="tab" aria-selected="false">相似提示词</button>
+      </span>
+      <span id="relatedChipText"></span>
+      <button id="clearRelated" type="button" title="清除提示词聚类筛选" aria-label="清除提示词聚类筛选">✕</button>
+    </span>
+  </div>
+
+  <div id="timeline" class="timeline hidden" aria-label="时间轴"></div>
 </div>
 
 <div id="banner" class="banner hidden"></div>
@@ -169,6 +197,10 @@
   <span id="newImagesText">发现新图片</span>
 </button>
 
+<button id="backToTop" class="back-to-top hidden" type="button" title="回到顶端" aria-label="回到顶端">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+</button>
+
 <!-- 大图查看器 -->
 <div id="viewer" class="viewer hidden" role="dialog" aria-modal="true" aria-label="图片查看器">
   <div class="viewer-stage" id="viewerStage">
@@ -183,7 +215,36 @@
     <div class="viewer-topbar">
       <span id="viewerName" class="viewer-name"></span>
       <span id="viewerPos" class="viewer-pos"></span>
-      <button class="viewer-fs" id="fullscreenBtn" type="button" title="全屏（F）" aria-label="全屏">
+      <div class="slideshow-ctl" id="slideshowCtl">
+        <button class="viewer-fs slideshow-btn" id="slideshowBtn" type="button" title="幻灯片播放（P）" aria-label="幻灯片播放">
+          <svg class="ss-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z"/></svg>
+          <svg class="ss-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/></svg>
+        </button>
+        <button class="viewer-fs slideshow-opts" id="slideshowOptsBtn" type="button" title="幻灯片设置" aria-label="幻灯片设置" aria-haspopup="true" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/></svg>
+        </button>
+        <div id="slideshowMenu" class="slideshow-menu hidden" role="group" aria-label="幻灯片设置">
+          <div class="ss-menu-title">幻灯片设置</div>
+          <div class="ss-menu-label">播放间隔</div>
+          <div class="ss-intervals" id="slideshowIntervals">
+            <button type="button" data-interval="2">2 秒</button>
+            <button type="button" data-interval="3">3 秒</button>
+            <button type="button" data-interval="5">5 秒</button>
+            <button type="button" data-interval="10">10 秒</button>
+          </div>
+          <label class="switch ss-option" title="随机打乱播放顺序">
+            <input type="checkbox" id="slideshowShuffle" role="switch">
+            <span class="switch-track" aria-hidden="true"></span>
+            <span class="switch-label">随机顺序</span>
+          </label>
+          <label class="switch ss-option" title="只播放已收藏的图片">
+            <input type="checkbox" id="slideshowFavOnly" role="switch">
+            <span class="switch-track" aria-hidden="true"></span>
+            <span class="switch-label">仅播放收藏</span>
+          </label>
+        </div>
+      </div>
+      <button class="viewer-fs" id="fullscreenBtn" type="button" title="全屏（Shift+F）" aria-label="全屏">
         <svg class="fs-enter" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>
         <svg class="fs-exit" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h5V3M21 8h-5V3M3 16h5v5M21 16h-5v5"/></svg>
       </button>
@@ -208,10 +269,14 @@
     <div id="metadataMount"></div>
 
     <section class="info-section" id="relatedSection">
-      <h3>
-        同提示词 <span class="related-count" id="relatedCount"></span>
+      <div class="related-head">
+        <div class="related-tabs" role="tablist" aria-label="提示词匹配方式">
+          <button type="button" class="related-tab active" data-mode="same" role="tab" aria-selected="true">相同提示词</button>
+          <button type="button" class="related-tab" data-mode="similar" role="tab" aria-selected="false">相似提示词</button>
+        </div>
+        <span class="related-count" id="relatedCount"></span>
         <button id="relatedViewAll" class="ghost-btn related-all" type="button">查看全部</button>
-      </h3>
+      </div>
       <div class="related-strip" id="relatedStrip"></div>
     </section>
 

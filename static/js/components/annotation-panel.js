@@ -325,6 +325,14 @@ export class AnnotationPanel extends Component {
     if (this._menuOpen) this._openMenu();
   }
 
+  focusTagInput() {
+    if (!this._input) return;
+    this._skipFocusOpen = false;
+    this._input.focus({ preventScroll: false });
+    this._input.select();
+    this._openMenu();
+  }
+
   setImage(img, { resetInput = true } = {}) {
     this.image = img;
     if (!this.el) return;

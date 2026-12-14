@@ -1,0 +1,35 @@
+/* 图库统计面板入口 */
+
+import { $ } from './dom.js';
+import { state, on } from './state.js';
+import { StatsView } from './components/stats-view.js';
+
+const statsBtn = $('#statsBtn');
+let view = null;
+
+export function initStats() {
+  view = new StatsView({
+    onClose: () => {
+      statsBtn?.classList.remove('active');
+      statsBtn?.setAttribute('aria-expanded', 'false');
+    },
+  });
+  view.mount(document.body);
+
+  statsBtn?.addEventListener('click', () => {
+    if (view.isOpen()) {
+      view.close();
+      return;
+    }
+    statsBtn.classList.add('active');
+    statsBtn.setAttribute('aria-expanded', 'true');
+    view.open(state.images, state.root);
+  });
+
+  on('images:updated', () => {
+    if (view?.isOpen()) view.setData(state.images, state.root);
+  });
+  on('annotations:changed', () => {
+    if (view?.isOpen()) view.setData(state.images, state.root);
+  });
+}

@@ -2,6 +2,7 @@
 
 import { Component, h } from './base.js';
 import { PromptBlock } from './prompt-block.js';
+import { ParamsBlock } from './params-block.js';
 import { fmtSize, fmtDate } from '../dom.js';
 
 const FACT_DEFS = [
@@ -12,14 +13,15 @@ const FACT_DEFS = [
   ['生成时间', (img) => fmtDate(img.mtime)],
 ];
 
+/* 核心参数排在最前，折叠时只显示带 core 标记的条目 */
 const PARAM_DEFS = [
-  ['模型', (img) => img.model || ''],
+  ['模型', (img) => img.model || '', { core: true }],
+  ['种子', (img) => (img.seed ? String(img.seed) : ''), { mono: true, core: true }],
+  ['步数', (img) => (img.steps != null ? String(img.steps) : ''), { core: true }],
+  ['采样器', (img) => img.sampler || '', { core: true }],
+  ['调度器', (img) => img.scheduler || '', { core: true }],
   ['LoRA', (img) => (img.loras && img.loras.length ? img.loras.map((l) => l.name).join('\n') : '')],
-  ['采样器', (img) => img.sampler || ''],
-  ['调度器', (img) => img.scheduler || ''],
-  ['步数', (img) => (img.steps != null ? String(img.steps) : '')],
   ['CFG', (img) => (img.cfg != null ? String(img.cfg) : '')],
-  ['种子', (img) => (img.seed ? String(img.seed) : ''), { mono: true }],
   ['降噪', (img) => (img.denoise != null ? String(img.denoise) : '')],
   ['文本编码器', (img) => img.clip || ''],
   ['VAE', (img) => img.vae || ''],
@@ -59,6 +61,35 @@ function renderRows(grid, defs, img, other) {
   return count;
 }
 
+function buildParamRows(img, other) {
+  const rows = [];
+  for (const def of PARAM_DEFS) {
+    const [label, , opts = {}] = def;
+    const va = stringValue(def, img);
+    if (other) {
+      const vb = stringValue(def, other);
+      if (!va && !vb) continue;
+      rows.push({
+        label,
+        value: va || '—',
+        mono: !!opts.mono,
+        diff: opts.diff !== false && va !== vb,
+        core: !!opts.core,
+      });
+    } else {
+      if (!va) continue;
+      rows.push({
+        label,
+        value: va,
+        mono: !!opts.mono,
+        diff: false,
+        core: !!opts.core,
+      });
+    }
+  }
+  return rows;
+}
+
 export class MetadataView extends Component {
   constructor({
     factHeading = null,
@@ -76,8 +107,9 @@ export class MetadataView extends Component {
     this.image = null;
     this.other = null;
     this._factsGrid = null;
-    this._paramsGrid = null;
     this._paramsSection = null;
+    this._paramsMount = null;
+    this._paramsBlock = null;
     this._promptSections = null;
     this._promptBlocks = null;
   }
@@ -89,10 +121,9 @@ export class MetadataView extends Component {
       this._factsGrid
     );
 
-    this._paramsGrid = h('dl', { class: 'kv-grid' });
+    this._paramsMount = h('div');
     this._paramsSection = h('section', { class: 'info-section metadata-params' },
-      this.paramHeading ? h('h3', { text: this.paramHeading }) : null,
-      this._paramsGrid
+      this._paramsMount
     );
 
     this._promptSections = {
@@ -109,6 +140,8 @@ export class MetadataView extends Component {
   }
 
   onMount() {
+    this._paramsBlock = new ParamsBlock({ heading: this.paramHeading });
+    this._paramsBlock.mount(this._paramsMount);
     this._promptBlocks = {
       positive: new PromptBlock({
         kind: 'positive',
@@ -127,23 +160,29 @@ export class MetadataView extends Component {
   }
 
   onDestroy() {
+    this._paramsBlock?.destroy();
     this._promptBlocks?.positive?.destroy();
     this._promptBlocks?.negative?.destroy();
   }
 
-  resetPromptExpansion() {
+  resetExpansion() {
+    this._paramsBlock?.resetExpansion();
     this._promptBlocks?.positive?.resetExpansion();
     this._promptBlocks?.negative?.resetExpansion();
   }
 
-  setImage(img, other = null, { keepPromptExpansion = false } = {}) {
+  setImage(img, other = null, { keepExpansion = false } = {}) {
     this.image = img;
     this.other = other || null;
     if (!this.el) return;
 
     renderRows(this._factsGrid, FACT_DEFS, img, this.other);
-    const paramCount = renderRows(this._paramsGrid, PARAM_DEFS, img, this.other);
-    this._paramsSection.classList.toggle('hidden', paramCount === 0);
+    const paramRows = buildParamRows(img, this.other);
+    this._paramsSection.classList.toggle('hidden', paramRows.length === 0);
+    this._paramsBlock.setRows(paramRows, {
+      keepExpanded: this.expandPrompts ? false : keepExpansion,
+    });
+    if (this.expandPrompts) this._paramsBlock.setExpanded(true);
 
     const showPrompts = !!img.has_prompt;
     this._promptSections.positive.classList.toggle('hidden', !showPrompts);
@@ -152,7 +191,7 @@ export class MetadataView extends Component {
     const posText = showPrompts ? (img.positive || '') : '';
     const negText = showPrompts ? (img.negative || '') : '';
     const { positive, negative } = this._promptBlocks;
-    const keep = this.expandPrompts ? false : keepPromptExpansion;
+    const keep = this.expandPrompts ? false : keepExpansion;
     positive.setText(posText, { keepExpanded: keep });
     negative.setText(negText, { keepExpanded: keep });
     if (this.expandPrompts) {
