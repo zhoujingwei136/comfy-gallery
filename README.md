@@ -108,13 +108,36 @@ comfy-gallery/
 
 ```
 comfy-gallery/
-├── server.py          # 本地 HTTP 服务（仅标准库 + 可选 Pillow）
-├── start.command      # 双击启动
-├── stop.command       # 双击关闭
-├── config.json        # 运行后生成
+├── server.py              # 本地 HTTP 服务（仅标准库 + 可选 Pillow）
+├── start.command          # 双击启动
+├── stop.command           # 双击关闭
+├── config.json            # 运行后生成
 ├── static/
 │   ├── index.html
 │   ├── style.css
-│   └── app.js
-└── .cache/            # 运行后生成
+│   ├── manifest.webmanifest
+│   ├── icon-180.png
+│   ├── icon-192.png
+│   ├── icon-512.png
+│   └── js/
+│       ├── main.js        # 入口：初始化顺序与模块装配
+│       ├── state.js       # 全局状态、偏好、事件总线
+│       ├── api.js         # 后端接口封装
+│       ├── data.js        # 索引获取、应用与刷新
+│       ├── filters.js     # 搜索、筛选、排序、随机、聚类
+│       ├── gallery.js     # 瀑布流渲染与布局
+│       ├── viewer.js      # 大图、缩放拖拽、切换、全屏、下载
+│       ├── settings.js    # 设置、文件夹浏览、缓存
+│       ├── new-images.js  # 新图轮询与提示条
+│       ├── dropdown.js    # 自定义下拉框
+│       ├── theme.js       # 主题切换
+│       ├── url.js         # 地址栏状态
+│       └── dom.js         # DOM 查询与格式化工具
+└── .cache/                # 运行后生成
 ```
+
+前端没有构建步骤，浏览器直接按 ES Module 加载 `static/js/main.js`。业务模块
+（filters、gallery、viewer、settings、new-images）只依赖 `state`、`dom`、`api`、
+`url`、`dropdown` 这类基础能力，彼此之间不直接引用：例如查看器发出 `cluster:open`，
+筛选模块接收后切换视图；筛选结果通过 `view:render` 通知瀑布流重绘。跨模块动作统一
+走事件总线，依赖方向单一，没有循环引用。

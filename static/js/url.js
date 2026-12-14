@@ -1,0 +1,53 @@
+/* 地址栏状态：刷新、分享链接时恢复当前视图 */
+
+import { state, DEFAULT_TILE_SIZE } from './state.js';
+
+export function readURLState() {
+  const params = new URLSearchParams(location.search);
+  if (params.has('q')) state.q = params.get('q') || '';
+  state.inPrompt = params.get('p') === '1';
+  if (params.has('model')) state.model = params.get('model') || '';
+  if (params.has('sampler')) state.sampler = params.get('sampler') || '';
+  if (params.has('orient')) state.orient = params.get('orient') || '';
+  if (params.has('date')) state.date = params.get('date') || 'all';
+  if (state.date === 'custom') {
+    state.dateFrom = params.get('from') || '';
+    state.dateTo = params.get('to') || '';
+  }
+  if (params.has('sort')) {
+    const sort = params.get('sort');
+    if (['name', 'mtime', 'size', 'pixels'].includes(sort)) state.sort = sort;
+  }
+  if (params.has('order')) {
+    state.order = params.get('order') === 'asc' ? 'asc' : 'desc';
+  }
+  if (params.has('random')) state.random = params.get('random') === '1';
+  if (params.has('size')) {
+    const size = parseInt(params.get('size'), 10);
+    if (Number.isFinite(size)) state.tileSize = Math.min(420, Math.max(120, size));
+  }
+  if (params.has('cluster')) state.clusterName = params.get('cluster') || '';
+}
+
+export function syncURL() {
+  const params = new URLSearchParams();
+  if (state.q) params.set('q', state.q);
+  if (state.inPrompt) params.set('p', '1');
+  if (state.model) params.set('model', state.model);
+  if (state.sampler) params.set('sampler', state.sampler);
+  if (state.orient) params.set('orient', state.orient);
+  if (state.date && state.date !== 'all') params.set('date', state.date);
+  if (state.date === 'custom') {
+    if (state.dateFrom) params.set('from', state.dateFrom);
+    if (state.dateTo) params.set('to', state.dateTo);
+  }
+  if (state.sort !== 'mtime') params.set('sort', state.sort);
+  if (state.order !== 'desc') params.set('order', state.order);
+  if (state.random) params.set('random', '1');
+  if (state.tileSize !== DEFAULT_TILE_SIZE) params.set('size', String(state.tileSize));
+  if (state.relatedPromptKey && state.clusterName) params.set('cluster', state.clusterName);
+  const qs = params.toString();
+  try {
+    history.replaceState(null, '', qs ? `${location.pathname}?${qs}` : location.pathname);
+  } catch { /* 忽略 */ }
+}
