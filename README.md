@@ -10,7 +10,7 @@ cd /path/to/comfy-gallery
 python3 server.py
 ```
 
-启动后会自动打开浏览器（默认 http://127.0.0.1:8765/）。也可以双击 `start.command`
+启动后会自动打开浏览器（默认 <http://127.0.0.1:8765/>）。也可以双击 `start.command`
 （若服务已在运行，会直接打开页面）。
 
 **关闭**：双击 `stop.command` 即可停止服务，不需要开终端手动 kill；也可以在原终端窗口按 `Ctrl+C`。
