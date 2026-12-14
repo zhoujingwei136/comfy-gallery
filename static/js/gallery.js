@@ -1,16 +1,31 @@
 /* 瀑布流渲染与布局 */
 
-import { state, GAP, MAX_COLS, DEFAULT_TILE_SIZE, emit, on, savePref } from './state.js';
-import { $, fmtShortDate, thumbURL, aspectOf } from './dom.js';
+import { state, GAP, MAX_COLS, DEFAULT_TILE_SIZE, MIN_TILE_SIZE, MAX_TILE_SIZE, emit, on, savePref } from './state.js';
+import { $ } from './dom.js';
 import { syncURL } from './url.js';
+import { GalleryTile } from './components/gallery-tile.js';
 
 const gridEl = $('#grid');
 const emptyEl = $('#empty');
 const emptyTextEl = $('#emptyText');
 const emptyResetEl = $('#emptyReset');
 const tileSizeEl = $('#tileSize');
-
 const countEl = $('#count');
+
+let compareSelection = [];
+
+function updateTileMark(img) {
+  img._tile?.refreshMark();
+}
+
+function updateCompareMark(img) {
+  const idx = compareSelection.indexOf(img.name);
+  img._tile?.setCompareLetter(idx >= 0 ? (idx === 0 ? 'A' : 'B') : null);
+}
+
+function applyCompareMarks() {
+  for (const img of state.view) updateCompareMark(img);
+}
 
 function updateCount() {
   if (!state.images.length) {
@@ -30,7 +45,8 @@ export function renderView() {
     updateCount();
     emptyEl.classList.remove('hidden');
     const filtering = state.q || state.model || state.sampler || state.orient
-      || state.date !== 'all' || state.relatedPromptKey;
+      || state.date !== 'all' || state.relatedPromptKey
+      || state.favoriteOnly || state.rating || state.tag;
     if (!state.images.length) {
       emptyTextEl.textContent = '这个目录里还没有图片';
       emptyResetEl.classList.add('hidden');
@@ -45,58 +61,35 @@ export function renderView() {
   const frag = document.createDocumentFragment();
 
   for (const img of state.view) {
-    const tile = document.createElement('button');
-    tile.className = 'tile';
-    tile.type = 'button';
-    tile.setAttribute('aria-label', img.name);
-
-    const el = document.createElement('img');
-    el.alt = '';
-    el.loading = 'lazy';
-    el.decoding = 'async';
-    el.src = thumbURL(img);
-    if (el.complete && el.naturalWidth) el.classList.add('loaded');
-    else el.addEventListener('load', () => el.classList.add('loaded'), { once: true });
-    el.addEventListener('error', () => {
-      el.classList.add('loaded');
-      el.style.opacity = '0.15';
+    const tile = new GalleryTile(img, {
+      onOpen: (image) => emit('viewer:open', state.view.indexOf(image)),
+      onComparePick: (image) => emit('compare:pick', image),
+      onToggleFavorite: (image) => emit('annotation:toggle-favorite', image),
     });
-
-    const overlay = document.createElement('div');
-    overlay.className = 'overlay';
-    const name = document.createElement('span');
-    name.className = 'name';
-    name.textContent = img.file;
-    const date = document.createElement('span');
-    date.className = 'date';
-    date.textContent = fmtShortDate(img.mtime);
-    overlay.append(name, date);
-
-    const badge = document.createElement('span');
-    badge.className = 'badge';
-    badge.textContent = img.width && img.height ? `${img.width} × ${img.height}` : '';
-    if (!img.has_prompt) badge.textContent = '无生成信息';
-
-    tile.append(el, overlay, badge);
-    tile.addEventListener('click', () => {
-      const idx = state.view.indexOf(img);
-      emit('viewer:open', idx);
-    });
-
-    img._aspect = aspectOf(img);
-    img._el = tile;
-    frag.appendChild(tile);
+    tile.mount(frag);
+    img._aspect = tile.aspect;
+    img._el = tile.el;
+    img._tile = tile;
   }
 
   gridEl.appendChild(frag);
+  applyCompareMarks();
   updateCount();
   layout();
 }
 
 function columnMetrics() {
   const W = gridEl.clientWidth;
-  let cols = Math.max(1, Math.round((W + GAP) / (state.tileSize + GAP)));
-  cols = Math.min(cols, MAX_COLS);
+  const desktop = W >= 520;
+  // 电脑端滑块推到最大时固定两列大图；其余情况按目标宽度计算，且至少两列
+  let cols;
+  if (desktop && state.tileSize >= MAX_TILE_SIZE) {
+    cols = 2;
+  } else {
+    cols = Math.round((W + GAP) / (state.tileSize + GAP));
+  }
+  const minCols = desktop ? 2 : 1;
+  cols = Math.max(minCols, Math.min(cols, MAX_COLS));
   const w = (W - GAP * (cols - 1)) / cols;
   return { cols, w };
 }
@@ -130,12 +123,17 @@ function layout() {
 
 export function initGallery() {
   on('view:render', renderView);
+  on('annotations:changed', ({ img }) => updateTileMark(img));
+  on('compare:selection', (names) => {
+    compareSelection = Array.isArray(names) ? names : [];
+    applyCompareMarks();
+  });
 
   tileSizeEl.value = String(state.tileSize);
 
   let tileLayoutRaf = 0;
   tileSizeEl.addEventListener('input', () => {
-    state.tileSize = Math.max(120, Math.min(420, Number(tileSizeEl.value) || DEFAULT_TILE_SIZE));
+    state.tileSize = Math.max(MIN_TILE_SIZE, Math.min(MAX_TILE_SIZE, Number(tileSizeEl.value) || DEFAULT_TILE_SIZE));
     savePref('cg.tileSize', state.tileSize);
     if (tileLayoutRaf) return;
     tileLayoutRaf = requestAnimationFrame(() => {

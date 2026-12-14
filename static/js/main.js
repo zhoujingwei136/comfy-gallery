@@ -9,6 +9,8 @@ import { initGallery } from './gallery.js';
 import { initViewer } from './viewer.js';
 import { initSettings } from './settings.js';
 import { initNewImages } from './new-images.js';
+import { initAnnotations } from './annotations.js';
+import { initCompare } from './compare.js';
 import { initData, loadImages } from './data.js';
 import { refreshIndex } from './api.js';
 
@@ -19,9 +21,11 @@ enhanceAllSelects();
 initData();
 initGallery();
 initViewer();
+initAnnotations();
 initSettings();
 initFilters();
 initNewImages();
+initCompare();
 
 const refreshBtn = $('#refreshBtn');
 refreshBtn.addEventListener('click', async () => {

@@ -25,6 +25,7 @@ export function applyImagesData(data) {
   state.dirMtime = data.dir_mtime_ns || '';
   state.images = Array.isArray(data.images) ? data.images : [];
   for (const img of state.images) img._pk = promptKey(img.positive);
+  emit('images:annotate', state.images, data.annotations);
 
   if (state.clusterName && !state.relatedPromptKey) {
     const base = state.images.find((img) => img.name === state.clusterName);

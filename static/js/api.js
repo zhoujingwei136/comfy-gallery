@@ -50,3 +50,11 @@ export function revealImage(name) {
     body: JSON.stringify({ name }),
   });
 }
+
+export function saveAnnotation(name, annotation) {
+  return requestJSON('/api/annotations', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, ...annotation }),
+  });
+}

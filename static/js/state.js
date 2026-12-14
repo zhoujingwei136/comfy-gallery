@@ -3,6 +3,8 @@
 export const GAP = 14;
 export const MAX_COLS = 10;
 export const DEFAULT_TILE_SIZE = 252;
+export const MIN_TILE_SIZE = 120;
+export const MAX_TILE_SIZE = 420;
 
 const storedSize = parseInt(localStorage.getItem('cg.tileSize'), 10);
 
@@ -21,11 +23,16 @@ export const state = {
   date: 'all',
   dateFrom: '',
   dateTo: '',
-  tileSize: Number.isFinite(storedSize) ? Math.min(420, Math.max(120, storedSize)) : DEFAULT_TILE_SIZE,
+  tileSize: Number.isFinite(storedSize) ? Math.min(MAX_TILE_SIZE, Math.max(MIN_TILE_SIZE, storedSize)) : DEFAULT_TILE_SIZE,
   random: localStorage.getItem('cg.random') === '1',
   randomSeed: Number(localStorage.getItem('cg.randomSeed')) || Date.now(),
   relatedPromptKey: '',
   clusterName: '',
+  favoriteOnly: false,
+  rating: '',
+  tag: '',
+  pendingImage: '',
+  openImageName: '',
 };
 
 export function promptKey(text) {

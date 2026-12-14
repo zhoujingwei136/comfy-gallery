@@ -2,9 +2,11 @@
 
 import { state, promptKey, on, emit } from './state.js';
 import {
-  $, esc, toast, copyText, fmtSize, fmtDate, imageURL, downloadURL, thumbURL,
+  $, esc, toast, copyText, imageURL, downloadURL, thumbURL,
 } from './dom.js';
 import { fetchMeta, revealImage } from './api.js';
+import { MetadataView } from './components/metadata-view.js';
+import { syncURL } from './url.js';
 
 const viewerEl = $('#viewer');
 const viewerImg = $('#viewerImg');
@@ -16,13 +18,7 @@ const viewerPos = $('#viewerPos');
 const navPrev = $('#navPrev');
 const navNext = $('#navNext');
 const viewerClose = $('#viewerClose');
-const fileFacts = $('#fileFacts');
-const paramFacts = $('#paramFacts');
-const paramsSection = $('#paramsSection');
-const positivePromptEl = $('#positivePrompt');
-const negativePromptEl = $('#negativePrompt');
-const promptSection = $('#promptSection');
-const negSection = $('#negSection');
+const metadataMount = $('#metadataMount');
 const rawDetails = $('#rawDetails');
 const rawContent = $('#rawContent');
 const revealBtn = $('#revealBtn');
@@ -32,24 +28,81 @@ const relatedSection = $('#relatedSection');
 const relatedCount = $('#relatedCount');
 const relatedStrip = $('#relatedStrip');
 const relatedViewAll = $('#relatedViewAll');
+const comparePickBtn = $('#comparePickBtn');
 
+const metadataView = new MetadataView({
+  promptIds: { positive: 'positivePrompt', negative: 'negativePrompt' },
+});
+metadataView.mount(metadataMount);
+
+let viewerList = null;
 let viewerIndex = -1;
+let imageOnlyMode = false;
 let rawCache = null;
 const preloaded = new Map();
 
 /* ------------------------------- 查看器 ----------------------------- */
 
-function openViewer(index) {
-  if (index < 0 || index >= state.view.length) return;
-  viewerIndex = index;
+function currentImage() {
+  const list = viewerList || state.view;
+  return list[viewerIndex];
+}
+
+function displayViewer() {
   viewerEl.classList.remove('hidden');
   document.body.style.overflow = 'hidden';
   showCurrent();
 }
 
+function openViewer(index) {
+  if (index < 0 || index >= state.view.length) return;
+  imageOnlyMode = false;
+  viewerEl.classList.remove('image-only');
+  viewerList = state.view;
+  viewerIndex = index;
+  displayViewer();
+}
+
+function openFullscreenImage(img) {
+  if (!img) return;
+  imageOnlyMode = true;
+  viewerEl.classList.add('image-only');
+  viewerList = [img];
+  viewerIndex = 0;
+  displayViewer();
+}
+
+function openViewerByName(name) {
+  let list = state.view;
+  let idx = list.findIndex((img) => img.name === name);
+  if (idx < 0) {
+    // 深链里的图片不在当前筛选结果中时，退回整个图库中定位
+    list = state.images;
+    idx = list.findIndex((img) => img.name === name);
+  }
+  if (idx < 0) {
+    toast('图片不存在或已被移动');
+    syncURL();
+    return;
+  }
+  imageOnlyMode = false;
+  viewerEl.classList.remove('image-only');
+  viewerList = list;
+  viewerIndex = idx;
+  displayViewer();
+}
+
+function openPendingDeepLink() {
+  if (!state.pendingImage) return;
+  const name = state.pendingImage;
+  state.pendingImage = '';
+  openViewerByName(name);
+}
+
 function closeViewer() {
+  const wasImageOnly = imageOnlyMode;
   resetZoom();
-  viewerEl.classList.remove('immersive');
+  viewerEl.classList.remove('immersive', 'image-only');
   updateFullscreenUI();
   viewerEl.classList.add('hidden');
   document.body.style.overflow = '';
@@ -57,15 +110,30 @@ function closeViewer() {
   rawCache = null;
   rawContent.textContent = '展开后加载…';
   rawDetails.open = false;
+  imageOnlyMode = false;
+  viewerList = null;
+  viewerIndex = -1;
+  metadataView.resetPromptExpansion();
+  if (!wasImageOnly && state.openImageName) {
+    state.openImageName = '';
+    syncURL();
+  }
+  emit('viewer:closed');
 }
 
 function showCurrent() {
-  const img = state.view[viewerIndex];
+  const list = viewerList || state.view;
+  const img = list[viewerIndex];
   if (!img) return;
+
+  if (!imageOnlyMode) {
+    state.openImageName = img.name;
+    syncURL();
+  }
 
   viewerName.textContent = img.file;
   viewerName.title = img.name;
-  viewerPos.textContent = `${viewerIndex + 1} / ${state.view.length}`;
+  viewerPos.textContent = `${viewerIndex + 1} / ${list.length}`;
   navPrev.disabled = false;
   navNext.disabled = false;
 
@@ -88,16 +156,16 @@ function showCurrent() {
     toast('图片加载失败');
   };
 
-  renderFacts(img);
-  renderPrompts(img);
+  metadataView.setImage(img, null, { keepPromptExpansion: true });
   renderRelated(img);
+  emit('viewer:show', img);
   rawCache = null;
   rawContent.textContent = '展开后加载…';
   rawDetails.open = false;
 
   // 预加载相邻图片
   for (const d of [1, -1]) {
-    const nb = state.view[viewerIndex + d];
+    const nb = list[viewerIndex + d];
     if (nb && !preloaded.has(nb.name)) {
       const pre = new Image();
       pre.src = imageURL(nb);
@@ -112,7 +180,8 @@ function showCurrent() {
 
 function nav(delta) {
   if (viewerIndex < 0) return;
-  const n = state.view.length;
+  const list = viewerList || state.view;
+  const n = list.length;
   if (!n) return;
   viewerIndex = (viewerIndex + delta + n) % n;
   showCurrent();
@@ -225,57 +294,6 @@ function endDrag(e) {
 
 /* --------------------------- 元数据与同提示词 ------------------------ */
 
-function kvList(container, pairs) {
-  container.innerHTML = '';
-  for (const [label, value, mono] of pairs) {
-    if (value === null || value === undefined || value === '') continue;
-    const dt = document.createElement('dt');
-    dt.textContent = label;
-    const dd = document.createElement('dd');
-    if (mono) dd.className = 'mono';
-    dd.textContent = value;
-    container.append(dt, dd);
-  }
-}
-
-function renderFacts(img) {
-  kvList(fileFacts, [
-    ['文件名', img.file],
-    ['目录', img.dir && img.dir !== '.' ? img.dir : '（根目录）'],
-    ['分辨率', img.width && img.height ? `${img.width} × ${img.height}` : '—'],
-    ['大小', fmtSize(img.size)],
-    ['生成时间', fmtDate(img.mtime)],
-  ]);
-
-  const pairs = [];
-  if (img.model) pairs.push(['模型', img.model]);
-  if (img.loras && img.loras.length) {
-    pairs.push(['LoRA', img.loras.map((l) => l.name).join('\n')]);
-  }
-  if (img.sampler) pairs.push(['采样器', img.sampler]);
-  if (img.scheduler) pairs.push(['调度器', img.scheduler]);
-  if (img.steps != null) pairs.push(['步数', img.steps]);
-  if (img.cfg != null) pairs.push(['CFG', img.cfg]);
-  if (img.seed) pairs.push(['种子', img.seed, true]);
-  if (img.denoise != null) pairs.push(['降噪', img.denoise]);
-  if (img.clip) pairs.push(['文本编码器', img.clip]);
-  if (img.vae) pairs.push(['VAE', img.vae]);
-  if (img.latent_w && img.latent_h && (img.latent_w !== img.width || img.latent_h !== img.height)) {
-    pairs.push(['潜空间', `${img.latent_w} × ${img.latent_h}`]);
-  }
-  kvList(paramFacts, pairs);
-  paramsSection.classList.toggle('hidden', pairs.length === 0);
-  promptSection.style.display = img.has_prompt ? '' : 'none';
-  negSection.style.display = img.has_prompt ? '' : 'none';
-}
-
-function renderPrompts(img) {
-  positivePromptEl.textContent = img.positive || '';
-  negativePromptEl.textContent = img.negative || '';
-  positivePromptEl.dataset.text = img.positive || '';
-  negativePromptEl.dataset.text = img.negative || '';
-}
-
 function renderRelated(img) {
   const key = img._pk || promptKey(img.positive);
   if (!key) {
@@ -314,7 +332,7 @@ function renderRelated(img) {
 }
 
 async function loadRaw() {
-  const img = state.view[viewerIndex];
+  const img = currentImage();
   if (!img) return;
   if (rawCache) { rawContent.innerHTML = rawCache; return; }
   if (!img.has_prompt) { rawContent.textContent = '这张图片没有内嵌生成信息。'; return; }
@@ -343,6 +361,14 @@ function updateFullscreenUI() {
   const label = on ? '退出全屏（F）' : '全屏（F）';
   fullscreenBtn.title = label;
   fullscreenBtn.setAttribute('aria-label', on ? '退出全屏' : '全屏');
+  // 退出沉浸模式后信息面板重新可见，重新测量提示词是否需要折叠按钮
+  if (!on && !viewerEl.classList.contains('hidden')) {
+    requestAnimationFrame(() => {
+      if (viewerEl.classList.contains('immersive') || viewerEl.classList.contains('hidden')) return;
+      const img = currentImage();
+      if (img) metadataView.setImage(img, null, { keepPromptExpansion: true });
+    });
+  }
   // 预览区尺寸变了，放大状态下重新计算铺满比例
   if (zoomed) {
     setTimeout(() => {
@@ -361,7 +387,10 @@ function toggleViewerFullscreen() {
 
 export function initViewer() {
   on('viewer:open', openViewer);
+  on('viewer:open-name', openViewerByName);
+  on('viewer:open-fullscreen', openFullscreenImage);
   on('viewer:close', closeViewer);
+  on('view:updated', openPendingDeepLink);
 
   viewerClose.addEventListener('click', closeViewer);
   navPrev.addEventListener('click', (e) => { e.stopPropagation(); nav(-1); });
@@ -373,7 +402,7 @@ export function initViewer() {
   });
 
   revealBtn.addEventListener('click', async () => {
-    const img = state.view[viewerIndex];
+    const img = currentImage();
     if (!img) return;
     try {
       await revealImage(img.name);
@@ -385,7 +414,7 @@ export function initViewer() {
   });
 
   relatedViewAll.addEventListener('click', () => {
-    const img = state.view[viewerIndex];
+    const img = currentImage();
     if (img) emit('cluster:open', img);
   });
 
@@ -509,12 +538,9 @@ export function initViewer() {
     toggleViewerFullscreen();
   });
 
-  document.querySelectorAll('.copy-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const key = btn.dataset.copy;
-      const el = key === 'positive' ? positivePromptEl : negativePromptEl;
-      copyText(el.dataset.text || el.textContent || '');
-    });
+  comparePickBtn.addEventListener('click', () => {
+    const img = currentImage();
+    if (img) emit('compare:start', img);
   });
 
   rawDetails.addEventListener('toggle', () => {
@@ -523,7 +549,7 @@ export function initViewer() {
 
   document.querySelectorAll('[data-copy-raw]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const img = state.view[viewerIndex];
+      const img = currentImage();
       if (!img) return;
       const which = btn.dataset.copyRaw;
       try {
@@ -546,7 +572,8 @@ export function initViewer() {
     else if (e.key === 'ArrowRight' && !inField) { e.preventDefault(); nav(1); }
     else if ((e.key === 'f' || e.key === 'F') && !inField) {
       e.preventDefault();
-      toggleViewerFullscreen();
+      if (imageOnlyMode) closeViewer();
+      else toggleViewerFullscreen();
     }
   });
 

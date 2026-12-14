@@ -38,6 +38,7 @@ STATIC_DIR = APP_DIR / "static"
 CACHE_DIR = APP_DIR / ".cache"
 THUMB_DIR = CACHE_DIR / "thumbs"
 CONFIG_PATH = APP_DIR / "config.json"
+ANNOTATIONS_PATH = APP_DIR / "annotations.json"
 INDEX_CACHE_PATH = CACHE_DIR / "index.json"
 
 DEFAULT_ROOT = str(Path.home() / "ComfyUI-Shared" / "output")
@@ -81,6 +82,88 @@ def save_config(root: str) -> None:
     CONFIG_PATH.write_text(
         json.dumps({"root": root}, ensure_ascii=False, indent=2), "utf-8"
     )
+
+
+# --------------------------------------------------------------------------- #
+# 收藏 / 评分 / 标签（按图片目录分别保存）
+# --------------------------------------------------------------------------- #
+def _read_annotations() -> dict:
+    try:
+        raw = json.loads(ANNOTATIONS_PATH.read_text("utf-8"))
+    except Exception:
+        raw = {}
+    roots = raw.get("roots") if isinstance(raw, dict) else None
+    if not isinstance(roots, dict):
+        roots = {}
+    return {"version": 1, "roots": roots}
+
+
+def _write_annotations(data: dict) -> None:
+    tmp = ANNOTATIONS_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+    tmp.replace(ANNOTATIONS_PATH)
+
+
+def annotations_for_root(root: str) -> dict:
+    root_map = _read_annotations()["roots"].get(root)
+    if not isinstance(root_map, dict):
+        return {}
+    return {
+        name: ann
+        for name, ann in root_map.items()
+        if isinstance(name, str) and isinstance(ann, dict)
+    }
+
+
+def normalize_annotation(raw) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    favorite = bool(raw.get("favorite"))
+    try:
+        rating = int(raw.get("rating") or 0)
+    except (TypeError, ValueError):
+        rating = 0
+    rating = max(0, min(5, rating))
+
+    tags: list[str] = []
+    seen: set[str] = set()
+    raw_tags = raw.get("tags")
+    if isinstance(raw_tags, list):
+        for item in raw_tags:
+            if not isinstance(item, str):
+                continue
+            tag = item.strip().lstrip("#").strip()[:32]
+            if not tag:
+                continue
+            key = tag.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            tags.append(tag)
+            if len(tags) >= 20:
+                break
+
+    if not favorite and rating == 0 and not tags:
+        return None
+    return {"favorite": favorite, "rating": rating, "tags": tags}
+
+
+def set_annotation(root: str, name: str, raw) -> dict | None:
+    annotation = normalize_annotation(raw)
+    with _lock:
+        data = _read_annotations()
+        root_map = data["roots"].get(root)
+        if not isinstance(root_map, dict):
+            root_map = {}
+            data["roots"][root] = root_map
+        if annotation is None:
+            root_map.pop(name, None)
+        else:
+            root_map[name] = annotation
+        if not root_map:
+            data["roots"].pop(root, None)
+        _write_annotations(data)
+    return annotation
 
 
 def load_index_cache() -> None:
@@ -858,6 +941,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(result)
             if path == "/api/cache/clean":
                 return self._json(cleanup_thumbs())
+            if path == "/api/annotations":
+                return self._annotations_api()
             if path == "/api/reveal":
                 if not self._client_is_local():
                     return self._error("该操作仅限本机访问", 403)
@@ -890,6 +975,7 @@ class Handler(BaseHTTPRequestHandler):
                 "exists": Path(STATE["root"]).is_dir(),
                 "dir_mtime_ns": str(_dir_mtime(STATE["root"])),
                 "images": list(STATE["entries"]),
+                "annotations": annotations_for_root(STATE["root"]),
             }
 
     def _meta_api(self, query):
@@ -1017,6 +1103,19 @@ class Handler(BaseHTTPRequestHandler):
         save_index_cache()
         cleanup_thumbs()
         return self._json(result)
+
+    def _annotations_api(self):
+        body = self._body_json()
+        name = str(body.get("name") or "")
+        if not name:
+            return self._error("缺少图片名称")
+        with _lock:
+            exists = name in STATE["by_name"]
+            root = STATE["root"]
+        if not exists:
+            return self._error("未找到该图片", 404)
+        annotation = set_annotation(root, name, body)
+        return self._json({"ok": True, "name": name, "annotation": annotation})
 
     def _reveal_api(self):
         body = self._body_json()

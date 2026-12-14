@@ -56,6 +56,12 @@ export function fmtShortDate(ms) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+export function fmtShortDateTime(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function thumbURL(img) {
   return `/api/thumb?name=${encodeURIComponent(img.name)}&v=${img.mtime}`;
 }

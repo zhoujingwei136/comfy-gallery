@@ -16,6 +16,9 @@ const dateFilterEl = $('#dateFilter');
 const dateRangeEl = $('#dateRange');
 const dateFromEl = $('#dateFrom');
 const dateToEl = $('#dateTo');
+const favOnlyEl = $('#favOnly');
+const ratingFilterEl = $('#ratingFilter');
+const tagFilterEl = $('#tagFilter');
 const randomToggle = $('#randomToggle');
 const shuffleBtn = $('#shuffleBtn');
 const resetFiltersBtn = $('#resetFilters');
@@ -66,6 +69,16 @@ export function applyFilters() {
     if (state.relatedPromptKey && img._pk !== state.relatedPromptKey) return false;
     if (state.model && img.model !== state.model) return false;
     if (state.sampler && img.sampler !== state.sampler) return false;
+    if (state.favoriteOnly && !img.favorite) return false;
+    if (state.rating) {
+      const rating = Number(img.rating) || 0;
+      if (state.rating === 'unrated') {
+        if (rating > 0) return false;
+      } else if (rating < Number(state.rating)) {
+        return false;
+      }
+    }
+    if (state.tag && !(img.tags || []).includes(state.tag)) return false;
     if (customDate) {
       if (img.mtime < rangeFrom || img.mtime > rangeTo) return false;
     } else if (cutoff && img.mtime < cutoff) return false;
@@ -80,6 +93,7 @@ export function applyFilters() {
 
   sortView();
   emit('view:render');
+  emit('view:updated');
   updateRelatedChip();
   syncURL();
 }
@@ -117,7 +131,10 @@ function sortView() {
     if (key === 'name') diff = a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' });
     else if (key === 'size') diff = a.size - b.size;
     else if (key === 'pixels') diff = (a.width * a.height) - (b.width * b.height);
-    else diff = a.mtime - b.mtime;
+    else if (key === 'rating') {
+      diff = (Number(a.rating) || 0) - (Number(b.rating) || 0);
+      if (diff === 0) diff = (a.favorite ? 1 : 0) - (b.favorite ? 1 : 0);
+    } else diff = a.mtime - b.mtime;
     if (diff === 0) diff = a.name.localeCompare(b.name, 'zh-CN', { numeric: true });
     return diff * dir;
   });
@@ -129,6 +146,16 @@ function buildFilterOptions() {
 
   fillSelect(modelFilterEl, '全部模型', models, state.model, (v) => { state.model = v; });
   fillSelect(samplerFilterEl, '全部采样器', samplers, state.sampler, (v) => { state.sampler = v; });
+  buildTagOptions();
+}
+
+function buildTagOptions() {
+  const set = new Set();
+  for (const img of state.images) {
+    for (const tag of img.tags || []) set.add(tag);
+  }
+  const tags = [...set].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  fillSelect(tagFilterEl, '全部标签', tags, state.tag, (v) => { state.tag = v; });
 }
 
 function fillSelect(select, allLabel, values, current, onChange) {
@@ -167,7 +194,7 @@ function syncRandomUI() {
 export function syncFilterControls() {
   searchEl.value = state.q;
   searchPromptEl.checked = state.inPrompt;
-  sortByEl.value = ['name', 'mtime', 'size', 'pixels'].includes(state.sort) ? state.sort : 'mtime';
+  sortByEl.value = ['name', 'mtime', 'size', 'pixels', 'rating'].includes(state.sort) ? state.sort : 'mtime';
   state.sort = sortByEl.value;
   syncOrderButton();
   modelFilterEl.value = state.model;
@@ -177,9 +204,13 @@ export function syncFilterControls() {
   dateRangeEl.classList.toggle('hidden', state.date !== 'custom');
   dateFromEl.value = state.dateFrom;
   dateToEl.value = state.dateTo;
+  favOnlyEl.checked = state.favoriteOnly;
+  if (!['', '1', '2', '3', '4', 'unrated'].includes(state.rating)) state.rating = '';
+  ratingFilterEl.value = state.rating;
+  tagFilterEl.value = state.tag;
   randomToggle.checked = state.random;
   shuffleBtn.classList.toggle('hidden', !state.random);
-  [sortByEl, modelFilterEl, samplerFilterEl, orientFilterEl, dateFilterEl].forEach(refreshDropdown);
+  [sortByEl, modelFilterEl, samplerFilterEl, orientFilterEl, dateFilterEl, ratingFilterEl, tagFilterEl].forEach(refreshDropdown);
 }
 
 function ensureDateDefaults() {
@@ -208,6 +239,9 @@ function resetFilters({ keepSort = true } = {}) {
   state.dateTo = '';
   state.relatedPromptKey = '';
   state.clusterName = '';
+  state.favoriteOnly = false;
+  state.rating = '';
+  state.tag = '';
   if (!keepSort) {
     state.sort = 'mtime';
     state.order = 'desc';
@@ -229,6 +263,9 @@ function openCluster(baseImg) {
   state.date = 'all';
   state.dateFrom = '';
   state.dateTo = '';
+  state.favoriteOnly = false;
+  state.rating = '';
+  state.tag = '';
   syncFilterControls();
   emit('viewer:close');
   applyFilters();
@@ -272,6 +309,9 @@ export function initFilters() {
   modelFilterEl.addEventListener('change', () => { state.model = modelFilterEl.value; applyFilters(); });
   samplerFilterEl.addEventListener('change', () => { state.sampler = samplerFilterEl.value; applyFilters(); });
   orientFilterEl.addEventListener('change', () => { state.orient = orientFilterEl.value; applyFilters(); });
+  favOnlyEl.addEventListener('change', () => { state.favoriteOnly = favOnlyEl.checked; applyFilters(); });
+  ratingFilterEl.addEventListener('change', () => { state.rating = ratingFilterEl.value; applyFilters(); });
+  tagFilterEl.addEventListener('change', () => { state.tag = tagFilterEl.value; applyFilters(); });
 
   dateFilterEl.addEventListener('change', () => {
     state.date = dateFilterEl.value;
@@ -345,6 +385,11 @@ export function initFilters() {
     applyFilters();
   });
 
+  on('annotations:changed', ({ tagsChanged }) => {
+    const active = state.favoriteOnly || state.rating || state.tag || state.sort === 'rating';
+    if (tagsChanged) buildTagOptions();
+    if (active) applyFilters();
+  });
   on('cluster:open', openCluster);
   on('filters:reset-all', () => resetFilters({ keepSort: false }));
   on('filters:close', closeFilters);
