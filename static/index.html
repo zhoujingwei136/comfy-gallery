@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ComfyUI 图库</title>
+<script>
+  // 在样式加载前先定好主题，避免闪白/闪黑
+  (function () {
+    try {
+      var mode = localStorage.getItem('cg.theme') || 'auto';
+      var dark = mode === 'dark' || (mode === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+    } catch (e) {}
+  })();
+</script>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%238b9dff'/%3E%3Cpath d='M9 21l5-7 3.5 4.5L20 15l3 6z' fill='%230e1015'/%3E%3Ccircle cx='12' cy='11' r='2.2' fill='%230e1015'/%3E%3C/svg%3E">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<meta name="theme-color" content="#0d0f14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ComfyUI 图库">
+<link rel="apple-touch-icon" href="/static/icon-180.png">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M9 21l5-7 3.5 4.5L20 15l3 6z" fill="#0e1015"/><circle cx="12" cy="11" r="2.2" fill="#0e1015"/></svg>
+    <span>ComfyUI 图库</span>
+    <span class="count" id="count">—</span>
+  </div>
+
+  <div class="searchbox">
+    <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="search" type="search" placeholder="搜索文件名…" autocomplete="off" spellcheck="false">
+    <label class="switch" title="同时在正/负提示词中搜索">
+      <input type="checkbox" id="searchPrompt" role="switch">
+      <span class="switch-track" aria-hidden="true"></span>
+      <span class="switch-label">含提示词</span>
+    </label>
+    <kbd>/</kbd>
+  </div>
+
+  <div class="controls">
+    <div class="ctl">
+      <span>排序</span>
+      <select id="sortBy">
+        <option value="mtime">生成时间</option>
+        <option value="name">文件名</option>
+        <option value="size">文件大小</option>
+        <option value="pixels">分辨率</option>
+      </select>
+    </div>
+    <button id="orderBtn" class="icon-btn order" title="切换升序 / 降序">↓</button>
+
+    <select id="modelFilter" class="filter" title="按模型过滤"><option value="">全部模型</option></select>
+    <select id="samplerFilter" class="filter" title="按采样器过滤"><option value="">全部采样器</option></select>
+    <select id="orientFilter" class="filter" title="按画面方向过滤">
+      <option value="">全部方向</option>
+      <option value="portrait">竖图</option>
+      <option value="landscape">横图</option>
+      <option value="square">近似方形</option>
+    </select>
+    <select id="dateFilter" class="filter" title="按生成时间过滤">
+      <option value="all">全部时间</option>
+      <option value="today">今天</option>
+      <option value="3d">近三天</option>
+      <option value="5d">近五天</option>
+      <option value="7d">最近 7 天</option>
+      <option value="15d">近半月</option>
+      <option value="30d">最近 30 天</option>
+      <option value="365d">最近一年</option>
+      <option value="custom">自定义日期…</option>
+    </select>
+    <div class="date-range hidden" id="dateRange">
+      <input type="date" id="dateFrom" title="开始日期" aria-label="开始日期">
+      <span class="dash">–</span>
+      <input type="date" id="dateTo" title="结束日期" aria-label="结束日期">
+    </div>
+    <button id="resetFilters" class="ghost-btn" title="清除所有筛选条件">重置</button>
+
+    <span class="ctl-divider" aria-hidden="true"></span>
+
+    <label class="size-ctl" title="调整瀑布流缩略图大小">
+      <span>大小</span>
+      <input type="range" id="tileSize" min="120" max="420" step="10" value="252" aria-label="缩略图大小">
+    </label>
+    <label class="switch" title="在当前筛选结果中随机显示">
+      <input type="checkbox" id="randomToggle" role="switch">
+      <span class="switch-track" aria-hidden="true"></span>
+      <span class="switch-label">随机</span>
+    </label>
+    <button id="shuffleBtn" class="icon-btn shuffle hidden" type="button" title="换一批随机顺序">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3.2c4.6 0 7.2 12 11.3 12H21"/><path d="M3 18h3.2c1.7 0 3.1-1.6 4.3-3.6M14.5 7.6C15.7 6.6 16.9 6 18.2 6H21"/><path d="M18 3l3 3-3 3M18 15l3 3-3 3"/></svg>
+    </button>
+    <button id="filtersDone" class="primary-btn filters-done" type="button">完成</button>
+  </div>
+
+  <div class="actions">
+    <button id="filtersBtn" class="icon-btn filters-btn" type="button" title="筛选" aria-label="筛选" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+    </button>
+    <button id="themeBtn" class="icon-btn theme-btn" data-mode="auto" title="主题：跟随系统" aria-label="主题：跟随系统">
+      <svg class="i-auto" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+      <svg class="i-light" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      <svg class="i-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.2 8.2 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
+    </button>
+    <button id="refreshBtn" class="icon-btn" title="重新扫描目录">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>
+    </button>
+    <button id="settingsBtn" class="icon-btn" title="设置图片目录">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.96 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/></svg>
+    </button>
+  </div>
+</header>
+
+<div id="filtersBackdrop" class="filters-backdrop"></div>
+
+<div id="activeFilters" class="active-filters hidden">
+  <span class="filter-chip">
+    <span id="relatedChipText"></span>
+    <button id="clearRelated" type="button" title="清除同提示词筛选" aria-label="清除同提示词筛选">✕</button>
+  </span>
+</div>
+
+<div id="banner" class="banner hidden"></div>
+
+<main id="grid" class="grid" aria-live="polite"></main>
+
+<div id="empty" class="empty hidden">
+  <div class="empty-icon">◍</div>
+  <p id="emptyText">没有找到图片</p>
+  <button id="emptyReset" class="ghost-btn hidden">清除筛选</button>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<button id="newImagesPill" class="new-pill hidden" type="button">
+  <span class="dot" aria-hidden="true"></span>
+  <span id="newImagesText">发现新图片</span>
+</button>
+
+<!-- 大图查看器 -->
+<div id="viewer" class="viewer hidden" role="dialog" aria-modal="true" aria-label="图片查看器">
+  <div class="viewer-stage" id="viewerStage">
+    <img id="viewerImg" alt="" draggable="false">
+    <div class="viewer-loading" id="viewerLoading"><span></span></div>
+    <button class="nav prev" id="navPrev" title="上一张（←）">‹</button>
+    <button class="nav next" id="navNext" title="下一张（→）">›</button>
+    <button class="zoom-btn" id="zoomBtn" type="button" title="放大预览" aria-label="放大预览">
+      <svg class="zi" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m16.2 16.2 4.3 4.3M11 8.2v5.6M8.2 11h5.6"/></svg>
+      <svg class="zo" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m16.2 16.2 4.3 4.3M8.2 11h5.6"/></svg>
+    </button>
+    <div class="viewer-topbar">
+      <span id="viewerName" class="viewer-name"></span>
+      <span id="viewerPos" class="viewer-pos"></span>
+      <button class="viewer-fs" id="fullscreenBtn" type="button" title="全屏（F）" aria-label="全屏">
+        <svg class="fs-enter" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>
+        <svg class="fs-exit" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h5V3M21 8h-5V3M3 16h5v5M21 16h-5v5"/></svg>
+      </button>
+      <button class="viewer-close" id="viewerClose" title="关闭（Esc）">✕</button>
+    </div>
+  </div>
+
+  <aside class="viewer-info" id="viewerInfo">
+    <div class="info-head">
+      <div class="info-title" id="infoTitle">图片信息</div>
+      <div class="info-actions">
+        <button id="revealBtn" class="ghost-btn" title="在 Finder 中显示">Finder</button>
+        <a id="downloadBtn" class="ghost-btn download-link" aria-disabled="true" title="下载原图">下载</a>
+      </div>
+    </div>
+
+    <section class="info-section">
+      <div class="kv-grid" id="fileFacts"></div>
+    </section>
+
+    <section class="info-section" id="paramsSection">
+      <h3>生成参数</h3>
+      <div class="kv-grid" id="paramFacts"></div>
+    </section>
+
+    <section class="info-section" id="promptSection">
+      <h3>正向提示词 <button class="copy-btn" data-copy="positive">复制</button></h3>
+      <pre class="prompt positive" id="positivePrompt"></pre>
+    </section>
+
+    <section class="info-section" id="negSection">
+      <h3>负向提示词 <button class="copy-btn" data-copy="negative">复制</button></h3>
+      <pre class="prompt negative" id="negativePrompt"></pre>
+    </section>
+
+    <section class="info-section" id="relatedSection">
+      <h3>
+        同提示词 <span class="related-count" id="relatedCount"></span>
+        <button id="relatedViewAll" class="ghost-btn related-all" type="button">查看全部</button>
+      </h3>
+      <div class="related-strip" id="relatedStrip"></div>
+    </section>
+
+    <section class="info-section">
+      <details id="rawDetails">
+        <summary>原始元数据</summary>
+        <div class="raw-tools">
+          <button class="ghost-btn" data-copy-raw="prompt">复制 Prompt JSON</button>
+          <button class="ghost-btn" data-copy-raw="workflow">复制 Workflow JSON</button>
+        </div>
+        <div id="rawContent" class="raw-content">展开后加载…</div>
+      </details>
+    </section>
+  </aside>
+</div>
+
+<!-- 设置 -->
+<dialog id="settingsDialog" class="settings">
+  <form method="dialog" class="settings-inner">
+    <div class="settings-head">
+      <h2>设置</h2>
+      <button class="icon-btn" id="setClose" value="cancel" aria-label="关闭">✕</button>
+    </div>
+
+    <div class="settings-body">
+      <label class="field">
+        <span>图片目录</span>
+        <input id="rootInput" type="text" spellcheck="false" autocomplete="off">
+      </label>
+      <p class="hint">默认是 ComfyUI 的输出目录，可以改为任意包含图片的文件夹。修改后会重新建立索引。</p>
+
+      <div class="browser">
+        <div class="browser-head">
+          <button type="button" id="brParent" class="ghost-btn">← 上一级</button>
+          <span class="browser-path" id="brPath">—</span>
+        </div>
+        <div class="dir-list" id="dirList"></div>
+        <div class="browser-foot">
+          <span id="brCount"></span>
+          <button type="button" id="brUse" class="ghost-btn">使用此文件夹</button>
+        </div>
+      </div>
+
+      <div class="cache-box">
+        <div class="cache-meta">
+          <span class="cache-title">缩略图缓存</span>
+          <span class="cache-info" id="cacheInfo">读取中…</span>
+          <span class="cache-status" id="cacheStatus"></span>
+        </div>
+        <button type="button" id="cleanCache" class="ghost-btn">清理缓存</button>
+      </div>
+      <p class="hint cache-hint">
+        缓存保存在程序目录的 <code>.cache</code> 文件夹。删除原图后遗留的缩略图会自动清理；
+        超过 500 MB 时会按最久未访问删到约 400 MB。
+      </p>
+    </div>
+
+    <div class="settings-foot">
+      <button value="cancel" class="ghost-btn">取消</button>
+      <button type="button" id="setSave" class="primary-btn">保存并刷新</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
