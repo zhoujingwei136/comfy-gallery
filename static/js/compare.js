@@ -106,6 +106,10 @@ export function initCompare() {
     emit('viewer:close');
     startSelection(img);
   });
+  on('workspace:changed', () => {
+    cancelSelection();
+    closeCompare();
+  });
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && choosing) {

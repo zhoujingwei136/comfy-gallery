@@ -4,6 +4,7 @@ import { state, DEFAULT_TILE_SIZE } from './state.js';
 
 export function readURLState() {
   const params = new URLSearchParams(location.search);
+  if (params.has('ws')) state.wsId = params.get('ws') || '';
   if (params.has('q')) state.q = params.get('q') || '';
   state.inPrompt = params.get('p') === '1';
   if (params.has('model')) state.model = params.get('model') || '';
@@ -38,6 +39,7 @@ export function readURLState() {
 
 export function syncURL() {
   const params = new URLSearchParams();
+  if (state.workspaces.length > 1 && state.wsId) params.set('ws', state.wsId);
   if (state.q) params.set('q', state.q);
   if (state.inPrompt) params.set('p', '1');
   if (state.model) params.set('model', state.model);

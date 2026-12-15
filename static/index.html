@@ -151,7 +151,8 @@
     <button id="refreshBtn" class="icon-btn" title="重新扫描目录">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>
     </button>
-    <button id="settingsBtn" class="icon-btn" title="设置图片目录">
+    <select id="workspaceSelect" class="ws-select" title="切换工作区" aria-label="切换工作区"></select>
+    <button id="settingsBtn" class="icon-btn" title="设置与工作区">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.96 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/></svg>
     </button>
   </div>
@@ -302,23 +303,30 @@
     </div>
 
     <div class="settings-body">
-      <label class="field">
-        <span>图片目录</span>
-        <input id="rootInput" type="text" spellcheck="false" autocomplete="off">
-      </label>
-      <p class="hint">默认是 ComfyUI 的输出目录，可以改为任意包含图片的文件夹。修改后会重新建立索引。</p>
+      <section class="ws-manager">
+        <div class="section-title">工作区</div>
+        <div id="wsList" class="ws-list"></div>
+        <p class="hint">每个文件夹是一个独立工作区，收藏、评分和标签按工作区分别保存；切换只影响当前浏览器，不改变其他设备正在看的工作区。</p>
+        <p class="hint hidden" id="wsReadonlyHint">当前设备通过局域网访问，只能查看和切换工作区；添加、重命名、删除仅限本机浏览器。</p>
+      </section>
 
-      <div class="browser">
-        <div class="browser-head">
-          <button type="button" id="brParent" class="ghost-btn">← 上一级</button>
-          <span class="browser-path" id="brPath">—</span>
+      <section class="ws-add" id="wsAddSection">
+        <div class="section-title">添加工作区</div>
+        <div class="ws-add-row">
+          <label class="field ws-name-field">
+            <span>名称（可选）</span>
+            <input id="wsNameInput" type="text" spellcheck="false" autocomplete="off" placeholder="默认用文件夹名">
+          </label>
+          <label class="field ws-root-field">
+            <span>图片目录</span>
+            <input id="rootInput" type="text" spellcheck="false" autocomplete="off" placeholder="/path/to/images">
+          </label>
         </div>
-        <div class="dir-list" id="dirList"></div>
-        <div class="browser-foot">
-          <span id="brCount"></span>
-          <button type="button" id="brUse" class="ghost-btn">使用此文件夹</button>
+        <div class="ws-add-actions">
+          <button type="button" id="wsAddBtn" class="primary-btn">添加并切换</button>
         </div>
-      </div>
+      </section>
+      <p class="hint" id="wsAddHint">目录需已存在且可读取；添加后会立即扫描并切换过去。删除工作区不会删除原图、收藏、评分和标签。</p>
 
       <div class="cache-box">
         <div class="cache-meta">
@@ -332,11 +340,19 @@
         缓存保存在程序目录的 <code>.cache</code> 文件夹。删除原图后遗留的缩略图会自动清理；
         超过 500 MB 时会按最久未访问删到约 400 MB。
       </p>
+
+      <div class="cache-box hidden" id="annotationReloadBox">
+        <div class="cache-meta">
+          <span class="cache-title">标注文件</span>
+          <span class="cache-info">重新加载会放弃尚未写入磁盘的改动（通常不超过 1 秒）</span>
+          <span class="cache-status" id="annotationStatus"></span>
+        </div>
+        <button type="button" id="reloadAnnotations" class="ghost-btn">重新加载标注</button>
+      </div>
     </div>
 
     <div class="settings-foot">
-      <button value="cancel" class="ghost-btn">取消</button>
-      <button type="button" id="setSave" class="primary-btn">保存并刷新</button>
+      <button value="cancel" class="primary-btn">关闭</button>
     </div>
   </form>
 </dialog>

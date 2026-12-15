@@ -111,6 +111,7 @@ function enhanceSelect(select) {
   dd.className = 'dd';
   if (select.id === 'sortBy') dd.classList.add('dd-sort');
   if (select.classList.contains('filter')) dd.classList.add('dd-filter');
+  if (select.id === 'workspaceSelect') dd.classList.add('dd-ws');
 
   const trigger = document.createElement('button');
   trigger.type = 'button';
@@ -124,6 +125,13 @@ function enhanceSelect(select) {
   chev.className = 'dd-chev';
   chev.innerHTML = '<svg viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
   trigger.append(label, chev);
+  if (select.id === 'workspaceSelect') {
+    const icon = document.createElement('span');
+    icon.className = 'dd-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+    trigger.prepend(icon);
+  }
   dd.appendChild(trigger);
 
   const menu = document.createElement('div');

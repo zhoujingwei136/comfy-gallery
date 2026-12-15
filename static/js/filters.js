@@ -276,7 +276,7 @@ function ensureDateDefaults() {
   }
 }
 
-function resetFilters({ keepSort = true } = {}) {
+export function resetFilters({ keepSort = true } = {}) {
   state.q = '';
   state.inPrompt = false;
   state.model = '';
@@ -450,6 +450,10 @@ export function initFilters() {
   on('cluster:open', openCluster);
   on('filters:reset-all', () => resetFilters({ keepSort: false }));
   on('filters:close', closeFilters);
+  on('workspace:changed', () => {
+    closeFilters();
+    resetFilters();
+  });
 
   syncFilterControls();
 }

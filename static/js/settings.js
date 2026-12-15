@@ -1,23 +1,40 @@
-/* 设置弹窗：图片目录、文件夹浏览、缓存管理 */
+/* 设置弹窗：工作区管理、缓存管理 */
 
 import { state, emit, on } from './state.js';
 import { $, esc, toast, fmtSize } from './dom.js';
-import { fetchCacheInfo, cleanCache, browseDir, saveRoot } from './api.js';
+import {
+  fetchCacheInfo,
+  cleanCache,
+  addWorkspace,
+  renameWorkspace,
+  removeWorkspace,
+  reloadAnnotations,
+} from './api.js';
+import {
+  applyWorkspacePayload,
+  runWorkspaceMutation,
+  switchWorkspace,
+} from './workspaces.js';
 
 const settingsBtn = $('#settingsBtn');
 const settingsDialog = $('#settingsDialog');
 const rootInput = $('#rootInput');
+const wsNameInput = $('#wsNameInput');
+const wsAddBtn = $('#wsAddBtn');
+const wsAddSection = $('#wsAddSection');
+const wsAddHint = $('#wsAddHint');
+const wsReadonlyHint = $('#wsReadonlyHint');
+const wsListEl = $('#wsList');
 const cacheInfoEl = $('#cacheInfo');
 const cacheStatusEl = $('#cacheStatus');
 const cleanCacheBtn = $('#cleanCache');
-const brParent = $('#brParent');
-const brPath = $('#brPath');
-const dirList = $('#dirList');
-const brCount = $('#brCount');
-const brUse = $('#brUse');
-const setSave = $('#setSave');
+const annotationReloadBox = $('#annotationReloadBox');
+const annotationStatusEl = $('#annotationStatus');
+const reloadAnnotationsBtn = $('#reloadAnnotations');
 
-let browsePath = '';
+function currentWorkspace() {
+  return state.workspaces.find((ws) => ws.id === state.wsId) || null;
+}
 
 async function loadCacheInfo() {
   if (!cacheInfoEl) return;
@@ -29,79 +46,138 @@ async function loadCacheInfo() {
   }
 }
 
-async function browse(path) {
-  dirList.innerHTML = '<div class="dir-empty">读取中…</div>';
-  try {
-    const data = await browseDir(path);
-    if (data.error) {
-      dirList.innerHTML = `<div class="dir-empty">${esc(data.error)}</div>`;
-      return;
-    }
-    browsePath = data.path;
-    brPath.textContent = data.path;
-    brPath.title = data.path;
-    brCount.textContent = data.images
-      ? `此文件夹含 ${data.capped ? '超过 ' : ''}${data.images} 张图片（含子文件夹）`
-      : '此文件夹没有图片';
-    brParent.disabled = !data.parent;
+function syncLocalControls() {
+  const local = state.isLocal === true;
+  if (wsAddSection) wsAddSection.classList.toggle('hidden', !local);
+  if (wsAddHint) wsAddHint.classList.toggle('hidden', !local);
+  if (wsReadonlyHint) wsReadonlyHint.classList.toggle('hidden', local);
+  if (annotationReloadBox) annotationReloadBox.classList.toggle('hidden', !local);
+}
 
-    dirList.innerHTML = '';
-    if (data.parent) {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'dir-row parent';
-      row.innerHTML = '<span class="folder">↰</span><span class="dir-name">..</span>';
-      row.addEventListener('click', () => browse(data.parent));
-      dirList.appendChild(row);
+function renderWorkspaceList() {
+  if (!wsListEl) return;
+  syncLocalControls();
+  wsListEl.innerHTML = '';
+  if (!state.workspaces.length) {
+    const empty = document.createElement('div');
+    empty.className = 'ws-empty';
+    empty.textContent = '还没有工作区';
+    wsListEl.appendChild(empty);
+    return;
+  }
+  const canManage = state.isLocal === true;
+  for (const ws of state.workspaces) {
+    const current = ws.id === state.wsId;
+    const row = document.createElement('div');
+    row.className = `ws-row${current ? ' current' : ''}`;
+    row.dataset.id = ws.id;
+    const nameHtml = canManage
+      ? `<input class="ws-name" type="text" maxlength="60" spellcheck="false" autocomplete="off"
+          value="${esc(ws.name)}" aria-label="工作区名称" title="修改名称后按回车或离开输入框保存">`
+      : `<span class="ws-name-text" title="${esc(ws.name)}">${esc(ws.name)}</span>`;
+    const removeHtml = canManage
+      ? '<button type="button" class="ghost-btn ws-remove">删除</button>'
+      : '';
+    row.innerHTML = `
+      <span class="ws-badge">${current ? '当前' : ''}</span>
+      ${nameHtml}
+      <span class="ws-path" title="${esc(ws.root)}">${esc(ws.root)}</span>
+      ${removeHtml}`;
+    if (canManage) {
+      const input = row.querySelector('.ws-name');
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          input.blur();
+        }
+      });
+      input.addEventListener('change', async () => {
+        const name = input.value.trim();
+        if (!name) {
+          input.value = ws.name;
+          toast('名称不能为空');
+          return;
+        }
+        if (name === ws.name) return;
+        input.disabled = true;
+        try {
+          const data = await runWorkspaceMutation(async () => {
+            const res = await renameWorkspace(ws.id, name);
+            await applyWorkspacePayload(res, { reloadOnChange: false });
+            return res;
+          });
+          renderWorkspaceList();
+          toast(`已重命名为：${data.workspace.name}`);
+        } catch (err) {
+          input.value = ws.name;
+          toast(err.message);
+        } finally {
+          input.disabled = false;
+        }
+      });
+      row.querySelector('.ws-remove').addEventListener('click', () => removeWorkspaceEntry(ws));
     }
-    if (!data.dirs.length) {
-      const e = document.createElement('div');
-      e.className = 'dir-empty';
-      e.textContent = '没有子文件夹';
-      dirList.appendChild(e);
-    }
-    for (const d of data.dirs) {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'dir-row';
-      row.innerHTML = `<span class="folder">▸</span><span class="dir-name">${esc(d.name)}</span>`
-        + `<span class="dir-count">${d.images ? d.images + ' 图' : ''}</span>`;
-      row.title = d.path;
-      row.addEventListener('click', () => browse(d.path));
-      dirList.appendChild(row);
-    }
-  } catch (err) {
-    dirList.innerHTML = `<div class="dir-empty">读取失败：${esc(err.message)}</div>`;
+    wsListEl.appendChild(row);
   }
 }
 
-async function openSettings() {
-  emit('filters:close');
-  document.body.classList.add('dialog-open');
-  rootInput.value = state.root;
-  if (!settingsDialog.open) settingsDialog.showModal();
-  brParent.disabled = true;
-  browse(state.root || '/');
-  if (cacheStatusEl) cacheStatusEl.textContent = '';
-  loadCacheInfo();
+async function removeWorkspaceEntry(ws) {
+  if (!state.isLocal) return;
+  if (!window.confirm(`删除工作区「${ws.name}」？\n只移除工作区，不会删除原图、收藏、评分和标签。`)) return;
+  try {
+    const data = await runWorkspaceMutation(async () => {
+      const res = await removeWorkspace(ws.id);
+      await applyWorkspacePayload(res);
+      return res;
+    });
+    renderWorkspaceList();
+    const name = currentWorkspace()?.name || '';
+    toast(`已删除工作区：${ws.name}${name ? `，当前为「${name}」` : ''}`);
+  } catch (err) {
+    toast(err.message);
+  }
 }
 
-async function saveSettings() {
+async function addNewWorkspace() {
+  if (!state.isLocal) return;
   const root = rootInput.value.trim();
-  if (!root) { toast('请输入目录路径'); return; }
-  setSave.disabled = true;
-  setSave.textContent = '保存中…';
+  if (!root) {
+    toast('请选择或输入图片目录');
+    rootInput.focus();
+    return;
+  }
+  wsAddBtn.disabled = true;
+  wsAddBtn.textContent = '添加中…';
   try {
-    const data = await saveRoot(root);
+    const data = await runWorkspaceMutation(async () => {
+      const res = await addWorkspace(root, wsNameInput.value.trim());
+      await applyWorkspacePayload(res);
+      return res;
+    });
+    renderWorkspaceList();
+    rootInput.value = '';
+    wsNameInput.value = '';
     settingsDialog.close();
-    toast(`已切换目录，共 ${data.count} 张图片`);
-    emit('images:reload');
+    await switchWorkspace(data.workspace.id);
+    toast(`已添加并切换到：${data.workspace.name}`);
   } catch (err) {
     toast(err.message);
   } finally {
-    setSave.disabled = false;
-    setSave.textContent = '保存并刷新';
+    wsAddBtn.disabled = false;
+    wsAddBtn.textContent = '添加并切换';
   }
+}
+
+function openSettings() {
+  emit('filters:close');
+  document.body.classList.add('dialog-open');
+  rootInput.value = '';
+  wsNameInput.value = '';
+  renderWorkspaceList();
+  if (!settingsDialog.open) settingsDialog.showModal();
+  if (cacheStatusEl) cacheStatusEl.textContent = '';
+  if (annotationStatusEl) annotationStatusEl.textContent = '';
+  loadCacheInfo();
 }
 
 export function initSettings() {
@@ -128,25 +204,49 @@ export function initSettings() {
     });
   }
 
-  brParent.addEventListener('click', async () => {
-    if (!browsePath) return;
-    const parts = browsePath.split('/').filter(Boolean);
-    if (parts.length <= 1) return;
-    await browse('/' + parts.slice(0, -1).join('/'));
-  });
-
-  brUse.addEventListener('click', () => {
-    if (browsePath) {
-      rootInput.value = browsePath;
-      toast(`已选择：${browsePath}`);
+  wsAddBtn.addEventListener('click', addNewWorkspace);
+  if (reloadAnnotationsBtn) {
+    reloadAnnotationsBtn.addEventListener('click', async () => {
+      if (!state.isLocal) return;
+      if (!window.confirm('重新加载标注会放弃尚未写入磁盘的改动，继续？')) return;
+      reloadAnnotationsBtn.disabled = true;
+      reloadAnnotationsBtn.textContent = '加载中…';
+      try {
+        const data = await reloadAnnotations();
+        state.annotationsEpoch = Number.isInteger(data.epoch) ? data.epoch : state.annotationsEpoch;
+        emit('images:reload');
+        if (annotationStatusEl) annotationStatusEl.textContent = `已重新加载，共 ${data.count} 条标注`;
+        toast(`已重新加载标注（${data.count} 条）`);
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        reloadAnnotationsBtn.disabled = false;
+        reloadAnnotationsBtn.textContent = '重新加载标注';
+      }
+    });
+  }
+  wsNameInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addNewWorkspace();
     }
   });
-
-  setSave.addEventListener('click', saveSettings);
+  rootInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      addNewWorkspace();
+    }
+  });
 
   settingsDialog.addEventListener('close', () => {
     document.body.classList.remove('dialog-open');
   });
 
   on('settings:open', openSettings);
+  on('workspace:changed', () => {
+    if (settingsDialog.open) renderWorkspaceList();
+  });
+  on('workspaces:updated', () => {
+    if (settingsDialog.open) renderWorkspaceList();
+  });
 }

@@ -1,5 +1,7 @@
 /* DOM 查询与通用格式化工具 */
 
+import { state } from './state.js';
+
 export const $ = (sel) => document.querySelector(sel);
 
 const toastEl = $('#toast');
@@ -62,16 +64,23 @@ export function fmtShortDateTime(ms) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function wsQuery() {
+  return state.wsId ? `ws=${encodeURIComponent(state.wsId)}` : '';
+}
+
 export function thumbURL(img) {
-  return `/api/thumb?name=${encodeURIComponent(img.name)}&v=${img.mtime}`;
+  const ws = wsQuery();
+  return `/api/thumb?name=${encodeURIComponent(img.name)}&v=${img.mtime}${ws ? `&${ws}` : ''}`;
 }
 
 export function imageURL(img) {
-  return `/api/image?name=${encodeURIComponent(img.name)}&v=${img.mtime}`;
+  const ws = wsQuery();
+  return `/api/image?name=${encodeURIComponent(img.name)}&v=${img.mtime}${ws ? `&${ws}` : ''}`;
 }
 
 export function downloadURL(img) {
-  return `/download/${encodeURIComponent(img.name)}`;
+  const ws = wsQuery();
+  return `/download/${encodeURIComponent(img.name)}${ws ? `?${ws}` : ''}`;
 }
 
 export function aspectOf(img) {

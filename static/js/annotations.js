@@ -74,7 +74,7 @@ function queueSave(img) {
           img.tags = img._saved.tags.slice();
         }
       }
-    } catch {
+    } catch (err) {
       if (img._saved) {
         const beforeTags = snapshot(img).tags;
         img.favorite = img._saved.favorite;
@@ -89,7 +89,12 @@ function queueSave(img) {
           emit('annotations:changed', { img, tagsChanged: false });
         }
       }
-      toast('收藏/标签保存失败');
+      if (err && err.status === 409) {
+        toast('标注已在别处重新加载，正在刷新');
+        emit('images:reload');
+      } else {
+        toast('收藏/标签保存失败');
+      }
     } finally {
       saveChains.delete(img.name);
     }

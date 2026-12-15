@@ -14,8 +14,10 @@ import { initCompare } from './compare.js';
 import { initTimeline } from './timeline.js';
 import { initStats } from './stats.js';
 import { initBackToTop } from './back-to-top.js';
+import { initWorkspaces } from './workspaces.js';
 import { initData, loadImages } from './data.js';
 import { refreshIndex } from './api.js';
+import { emit } from './state.js';
 
 readURLState();
 initTheme();
@@ -32,6 +34,7 @@ initNewImages();
 initCompare();
 initStats();
 initBackToTop();
+initWorkspaces();
 
 const refreshBtn = $('#refreshBtn');
 refreshBtn.addEventListener('click', async () => {
@@ -40,11 +43,10 @@ refreshBtn.addEventListener('click', async () => {
     await refreshIndex();
     await loadImages({ silent: true });
     toast('已刷新');
-  } catch {
-    toast('刷新失败');
+  } catch (err) {
+    if (err.status === 404) emit('workspace:missing');
+    else toast('刷新失败');
   } finally {
     setTimeout(() => refreshBtn.classList.remove('spinning'), 400);
   }
 });
-
-loadImages();

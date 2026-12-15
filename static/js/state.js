@@ -9,6 +9,10 @@ export const MAX_TILE_SIZE = 420;
 const storedSize = parseInt(localStorage.getItem('cg.tileSize'), 10);
 
 export const state = {
+  wsId: localStorage.getItem('cg.ws') || '',
+  workspaces: [],
+  isLocal: false,
+  annotationsEpoch: null,
   root: '',
   images: [],
   view: [],

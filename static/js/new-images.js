@@ -25,6 +25,7 @@ function hideNewPill() {
 
 export function initNewImages() {
   on('new:clear', hideNewPill);
+  on('workspace:changed', hideNewPill);
 
   newImagesPill.addEventListener('click', () => {
     if (!pendingImages) return;
@@ -40,13 +41,16 @@ export function initNewImages() {
     if (document.hidden || settingsDialog.open) return;
     if (!viewerEl.classList.contains('hidden')) return;
     if (pendingImages) return;
+    const wsId = state.wsId;
     try {
       const s = await fetchStatus();
+      if (wsId !== state.wsId) return;
       if (!s.dir_mtime_ns || !state.dirMtime || String(s.dir_mtime_ns) === String(state.dirMtime)) {
         return;
       }
       const nextMtime = String(s.dir_mtime_ns);
       const data = await fetchImagesData();
+      if (wsId !== state.wsId) return;
       state.dirMtime = nextMtime;
       const before = new Set(state.images.map((img) => img.name));
       const after = new Set(data.images.map((img) => img.name));
@@ -62,8 +66,9 @@ export function initNewImages() {
       } else {
         applyImagesData(data);
       }
-    } catch {
-      /* 服务停止时静默失败 */
+    } catch (err) {
+      if (err.status === 404) emit('workspace:missing');
+      /* 其他错误（例如服务停止）静默等待下一轮 */
     }
   }, 15000);
 }

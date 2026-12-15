@@ -700,6 +700,11 @@ export function initViewer() {
   on('viewer:open-fullscreen', openFullscreenImage);
   on('viewer:close', closeViewer);
   on('view:updated', openPendingDeepLink);
+  on('workspace:changed', () => {
+    state.pendingImage = '';
+    state.openImageName = '';
+    closeViewer();
+  });
 
   viewerClose.addEventListener('click', closeViewer);
   navPrev.addEventListener('click', (e) => { e.stopPropagation(); nav(-1); });
