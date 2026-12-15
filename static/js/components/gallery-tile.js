@@ -4,12 +4,20 @@ import { Component, h } from './base.js';
 import { fmtShortDateTime, thumbURL, aspectOf } from '../dom.js';
 
 export class GalleryTile extends Component {
-  constructor(img, { onOpen = null, onComparePick = null, onToggleFavorite = null } = {}) {
+  constructor(img, {
+    onOpen = null,
+    onComparePick = null,
+    onToggleFavorite = null,
+    onSelect = null,
+    showWorkspace = false,
+  } = {}) {
     super();
     this.img = img;
     this.onOpen = onOpen;
     this.onComparePick = onComparePick;
     this.onToggleFavorite = onToggleFavorite;
+    this.onSelect = onSelect;
+    this.showWorkspace = showWorkspace;
     this._imgEl = null;
     this._mark = null;
     this._compareMark = null;
@@ -36,8 +44,11 @@ export class GalleryTile extends Component {
       this._imgEl.style.opacity = '0.15';
     });
 
+    const overlayName = this.showWorkspace && img.wsName
+      ? `${img.wsName} · ${img.file}`
+      : img.file;
     const overlay = h('div', { class: 'overlay' },
-      h('span', { class: 'name', text: img.file }),
+      h('span', { class: 'name', text: overlayName }),
       h('span', { class: 'date', text: fmtShortDateTime(img.mtime) })
     );
 
@@ -47,6 +58,7 @@ export class GalleryTile extends Component {
 
     this._mark = h('span', { class: 'tile-mark hidden' });
     this._compareMark = h('span', { class: 'compare-mark hidden', 'aria-hidden': 'true' });
+    this._selectMark = h('span', { class: 'select-mark', 'aria-hidden': 'true' });
     this._favBtn = h('button', {
       type: 'button',
       class: 'tile-fav-btn',
@@ -72,11 +84,12 @@ export class GalleryTile extends Component {
         click: () => this._handleClick(),
         keydown: (e) => this._handleKeydown(e),
       },
-    }, this._imgEl, overlay, badge, this._mark, this._compareMark, this._favBtn);
+    }, this._imgEl, overlay, badge, this._mark, this._compareMark, this._selectMark, this._favBtn);
   }
 
   _handleClick() {
-    if (document.body.classList.contains('compare-mode')) this.onComparePick?.(this.img);
+    if (document.body.classList.contains('selection-mode')) this.onSelect?.(this.img);
+    else if (document.body.classList.contains('compare-mode')) this.onComparePick?.(this.img);
     else this.onOpen?.(this.img);
   }
 
@@ -131,5 +144,12 @@ export class GalleryTile extends Component {
       this._compareMark.textContent = '';
       this._compareMark.classList.add('hidden');
     }
+  }
+
+  setSelected(selected) {
+    if (!this.el) return;
+    this.el.classList.toggle('selection-selected', selected);
+    this.el.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    if (this._selectMark) this._selectMark.textContent = selected ? '✓' : '';
   }
 }

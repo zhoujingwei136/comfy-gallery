@@ -4,7 +4,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const { state } = await import('../../static/js/state.js');
-const { fetchImagesData, saveAnnotation } = await import('../../static/js/api.js');
+const {
+  fetchImagesData,
+  saveAnnotation,
+  saveAnnotationsBatch,
+} = await import('../../static/js/api.js');
 
 test('HTTP 错误保留 status，便于区分工作区 404 和网络故障', async () => {
   globalThis.fetch = async () => ({
@@ -45,4 +49,40 @@ test('保存标注时携带当前标注 epoch', async () => {
   assert.equal(captured.epoch, 7);
   assert.equal(captured.favorite, true);
   assert.equal(captured.rating, 5);
+});
+
+test('批量保存标注只发一个请求，并携带每条图片的 ws 和 epoch', async () => {
+  let captured;
+  globalThis.fetch = async (url, options) => {
+    captured = { url, body: JSON.parse(options.body) };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, annotations: [] }),
+    };
+  };
+  state.annotationsEpoch = 11;
+  await saveAnnotationsBatch([
+    {
+      ws: 'ws_a',
+      name: 'a.png',
+      annotation: { favorite: true, rating: 4, tags: ['x'] },
+    },
+    {
+      ws: 'ws_b',
+      name: 'a.png',
+      annotation: { favorite: false, rating: 2, tags: [] },
+    },
+  ]);
+  assert.equal(captured.url, '/api/annotations/batch');
+  assert.equal(captured.body.epoch, 11);
+  assert.equal(captured.body.items.length, 2);
+  assert.deepEqual(captured.body.items[0], {
+    favorite: true,
+    rating: 4,
+    tags: ['x'],
+    ws: 'ws_a',
+    name: 'a.png',
+  });
+  assert.equal(captured.body.items[1].ws, 'ws_b');
 });

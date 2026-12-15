@@ -13,6 +13,7 @@ CACHE_DIR = APP_DIR / ".cache"
 THUMB_DIR = CACHE_DIR / "thumbs"
 CONFIG_PATH = APP_DIR / "config.json"
 ANNOTATIONS_PATH = APP_DIR / "annotations.json"
+ALBUMS_PATH = APP_DIR / "albums.json"
 INDEX_CACHE_PATH = CACHE_DIR / "index.json"
 INDEX_DIR = CACHE_DIR / "index"
 

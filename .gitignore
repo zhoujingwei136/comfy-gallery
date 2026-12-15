@@ -4,3 +4,4 @@ __pycache__/
 .cache/
 config.json
 annotations.json
+albums.json

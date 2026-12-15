@@ -266,7 +266,7 @@ export class AnnotationPanel extends Component {
   }
 
   _onInputKeydown(e) {
-    if (e.isComposing) return;
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
       if (this._menuOpen) {
         e.preventDefault();

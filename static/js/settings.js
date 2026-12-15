@@ -15,6 +15,7 @@ import {
   runWorkspaceMutation,
   switchWorkspace,
 } from './workspaces.js';
+import { reloadAlbumsFromDisk } from './albums.js';
 
 const settingsBtn = $('#settingsBtn');
 const settingsDialog = $('#settingsDialog');
@@ -31,6 +32,9 @@ const cleanCacheBtn = $('#cleanCache');
 const annotationReloadBox = $('#annotationReloadBox');
 const annotationStatusEl = $('#annotationStatus');
 const reloadAnnotationsBtn = $('#reloadAnnotations');
+const albumReloadBox = $('#albumReloadBox');
+const albumStatusEl = $('#albumStatus');
+const reloadAlbumsBtn = $('#reloadAlbums');
 
 function currentWorkspace() {
   return state.workspaces.find((ws) => ws.id === state.wsId) || null;
@@ -52,6 +56,7 @@ function syncLocalControls() {
   if (wsAddHint) wsAddHint.classList.toggle('hidden', !local);
   if (wsReadonlyHint) wsReadonlyHint.classList.toggle('hidden', local);
   if (annotationReloadBox) annotationReloadBox.classList.toggle('hidden', !local);
+  if (albumReloadBox) albumReloadBox.classList.toggle('hidden', !local);
 }
 
 function renderWorkspaceList() {
@@ -86,7 +91,7 @@ function renderWorkspaceList() {
     if (canManage) {
       const input = row.querySelector('.ws-name');
       input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
           e.preventDefault();
           input.blur();
         }
@@ -103,7 +108,8 @@ function renderWorkspaceList() {
         try {
           const data = await runWorkspaceMutation(async () => {
             const res = await renameWorkspace(ws.id, name);
-            await applyWorkspacePayload(res, { reloadOnChange: false });
+            // 保留默认重载：当前相簿或工作区里的 wsName、缩略图覆盖层需要同步刷新
+            await applyWorkspacePayload(res);
             return res;
           });
           renderWorkspaceList();
@@ -177,11 +183,18 @@ function openSettings() {
   if (!settingsDialog.open) settingsDialog.showModal();
   if (cacheStatusEl) cacheStatusEl.textContent = '';
   if (annotationStatusEl) annotationStatusEl.textContent = '';
+  if (albumStatusEl) albumStatusEl.textContent = '';
   loadCacheInfo();
 }
 
 export function initSettings() {
   settingsBtn.addEventListener('click', openSettings);
+  $('#setClose')?.addEventListener('click', () => settingsDialog.close());
+  $('#setCloseBottom')?.addEventListener('click', () => settingsDialog.close());
+  settingsDialog.querySelector('form')?.addEventListener('submit', (event) => {
+    // 输入框里的回车用于输入法确认或提交表单，不应关闭设置弹窗
+    event.preventDefault();
+  });
 
   if (cleanCacheBtn) {
     cleanCacheBtn.addEventListener('click', async () => {
@@ -225,14 +238,33 @@ export function initSettings() {
       }
     });
   }
+  if (reloadAlbumsBtn) {
+    reloadAlbumsBtn.addEventListener('click', async () => {
+      if (!state.isLocal) return;
+      if (!window.confirm('重新加载会用 albums.json 的内容覆盖当前相簿列表，继续？')) return;
+      reloadAlbumsBtn.disabled = true;
+      reloadAlbumsBtn.textContent = '加载中…';
+      try {
+        const data = await reloadAlbumsFromDisk();
+        const count = Array.isArray(data.albums) ? data.albums.length : state.albums.length;
+        if (albumStatusEl) albumStatusEl.textContent = `已重新加载，共 ${count} 个相簿`;
+        toast(`已重新加载相簿（${count} 个）`);
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        reloadAlbumsBtn.disabled = false;
+        reloadAlbumsBtn.textContent = '重新加载相簿';
+      }
+    });
+  }
   wsNameInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       addNewWorkspace();
     }
   });
   rootInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       addNewWorkspace();
     }
@@ -243,7 +275,7 @@ export function initSettings() {
   });
 
   on('settings:open', openSettings);
-  on('workspace:changed', () => {
+  on('view:changed', () => {
     if (settingsDialog.open) renderWorkspaceList();
   });
   on('workspaces:updated', () => {

@@ -25,7 +25,7 @@ function hideNewPill() {
 
 export function initNewImages() {
   on('new:clear', hideNewPill);
-  on('workspace:changed', hideNewPill);
+  on('view:changed', hideNewPill);
 
   newImagesPill.addEventListener('click', () => {
     if (!pendingImages) return;
@@ -40,6 +40,8 @@ export function initNewImages() {
   setInterval(async () => {
     if (document.hidden || settingsDialog.open) return;
     if (!viewerEl.classList.contains('hidden')) return;
+    if (state.albumId) return;
+    if (document.body.classList.contains('selection-mode')) return;
     if (pendingImages) return;
     const wsId = state.wsId;
     try {

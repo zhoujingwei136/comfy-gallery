@@ -46,3 +46,30 @@ test('只有一个工作区时地址栏不写 ws 参数', () => {
   syncURL();
   assert.equal(replacedURL, '/?q=cat&sort=name&order=asc&size=300&fav=1');
 });
+
+test('相簿视图地址栏写 album 参数，不写 ws', () => {
+  state.workspaces = [{ id: 'w1' }];
+  state.albumId = 'al_demo';
+  syncURL();
+  assert.equal(replacedURL, '/?album=al_demo&q=cat&sort=name&order=asc&size=300&fav=1');
+  state.albumId = '';
+});
+
+test('兼容旧 %00 图片标识，新地址使用可读分隔符', () => {
+  location.search = '?image=ws_a%00x.png&cluster=ws_b%00y.png';
+  state.albumId = '';
+  state.clusterName = '';
+  state.pendingImage = '';
+  state.openImageName = '';
+  readURLState();
+  assert.equal(state.pendingImage, 'ws_a::x.png');
+  assert.equal(state.clusterName, 'ws_b::y.png');
+
+  state.openImageName = 'ws_a::x.png';
+  syncURL();
+  assert.match(replacedURL, /image=ws_a%3A%3Ax\.png/);
+  assert.ok(!replacedURL.includes('%00'));
+  state.openImageName = '';
+  state.clusterName = '';
+  state.pendingImage = '';
+});

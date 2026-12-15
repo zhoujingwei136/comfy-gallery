@@ -61,6 +61,15 @@ def snapshot_for_root(root: str) -> tuple[dict, int]:
         return _annotations_for_root_locked(root), _annotations_cache["epoch"]
 
 
+def snapshot_roots(roots) -> tuple[dict, int]:
+    """一次加锁返回多个目录的标注和版本号，供跨工作区相簿使用。"""
+    with _annotations_lock:
+        return (
+            {root: _annotations_for_root_locked(root) for root in roots},
+            _annotations_cache["epoch"],
+        )
+
+
 def current_epoch() -> int:
     with _annotations_lock:
         return _annotations_cache["epoch"]
@@ -163,3 +172,39 @@ def set_annotation(root: str, name: str, raw, expected_epoch: int | None = None)
             data["roots"].pop(root, None)
         _annotations_cache["dirty"] = True
     return annotation
+
+
+def set_annotations_batch(
+    entries,
+    expected_epoch: int | None = None,
+) -> list[dict | None]:
+    """一次写入多条标注。
+
+    entries 为 (root, name, raw) 序列。所有条目共用一次 epoch 校验，
+    并在同一个锁内完成修改，避免批量操作只成功一部分。
+    """
+    prepared = [
+        (root, name, normalize_annotation(raw))
+        for root, name, raw in entries
+    ]
+    with _annotations_lock:
+        if expected_epoch is not None and expected_epoch != _annotations_cache["epoch"]:
+            raise AnnotationsReloaded()
+        if not prepared:
+            return []
+        data = _annotations_data_locked()
+        result: list[dict | None] = []
+        for root, name, annotation in prepared:
+            root_map = data["roots"].get(root)
+            if not isinstance(root_map, dict):
+                root_map = {}
+                data["roots"][root] = root_map
+            if annotation is None:
+                root_map.pop(name, None)
+            else:
+                root_map[name] = annotation
+            if not root_map:
+                data["roots"].pop(root, None)
+            result.append(annotation)
+        _annotations_cache["dirty"] = True
+    return result

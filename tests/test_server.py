@@ -1,4 +1,4 @@
-"""服务端集成测试：工作区、缓存清理、标注和锁范围。
+"""服务端集成测试：工作区、相簿、缓存清理、标注和锁范围。
 
 运行：python3 -m unittest discover -s tests -v
 """
@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from comfy_gallery import (  # noqa: E402
+    albums,
     annotations,
     deps,
     index,
@@ -53,6 +54,7 @@ class WorkspaceServerTests(unittest.TestCase):
             for name in (
                 "CONFIG_PATH",
                 "ANNOTATIONS_PATH",
+                "ALBUMS_PATH",
                 "CACHE_DIR",
                 "THUMB_DIR",
                 "INDEX_DIR",
@@ -61,6 +63,7 @@ class WorkspaceServerTests(unittest.TestCase):
         }
         paths.CONFIG_PATH = self.base / "config.json"
         paths.ANNOTATIONS_PATH = self.base / "annotations.json"
+        paths.ALBUMS_PATH = self.base / "albums.json"
         paths.CACHE_DIR = self.base / ".cache"
         paths.THUMB_DIR = paths.CACHE_DIR / "thumbs"
         paths.INDEX_DIR = paths.CACHE_DIR / "index"
@@ -82,6 +85,13 @@ class WorkspaceServerTests(unittest.TestCase):
                 "dirty": False,
                 "epoch": 0,
             }
+        )
+        self._saved_albums = {
+            "loaded": albums._albums_cache["loaded"],
+            "data": albums._albums_cache["data"],
+        }
+        albums._albums_cache.update(
+            {"loaded": False, "data": {"version": 1, "albums": []}}
         )
         state.STATE.update(
             {
@@ -109,6 +119,7 @@ class WorkspaceServerTests(unittest.TestCase):
         for name, value in self._saved_paths.items():
             setattr(paths, name, value)
         annotations._annotations_cache.update(self._saved_annotations)
+        albums._albums_cache.update(self._saved_albums)
         state.STATE.update(
             {
                 "workspaces": {},
@@ -356,6 +367,373 @@ class WorkspaceServerTests(unittest.TestCase):
         self.images(ws_a)
         thumbs.cleanup_thumbs(ws_a)
         self.assertEqual(list(paths.THUMB_DIR.glob("*.webp")), [])
+
+    def test_album_cross_workspace_crud_and_annotations(self):
+        ws_a = self.workspaces()["workspaces"][0]["id"]
+        ws_b = self.add_img_b()
+        self.assertEqual(self.images(ws_a)["images"][0]["wsId"], ws_a)
+        self.assertEqual(self.images(ws_b)["images"][0]["wsId"], ws_b)
+
+        status, created = self.request(
+            "/api/albums",
+            "POST",
+            {
+                "action": "create",
+                "name": "精选",
+                "items": [
+                    {"ws": ws_a, "name": "a1.png"},
+                    {"ws": ws_b, "name": "b1.png"},
+                ],
+            },
+        )
+        self.assertEqual(status, 200, created)
+        album_id = created["album"]["id"]
+        self.assertEqual(created["album"]["count"], 2)
+
+        listing = self.request("/api/albums")[1]
+        self.assertEqual(listing["albums"][0]["name"], "精选")
+
+        status, detail = self.request(f"/api/album?id={album_id}")
+        self.assertEqual(status, 200, detail)
+        self.assertEqual(detail["kind"], "album")
+        self.assertEqual(len(detail["images"]), 2)
+        self.assertEqual({img["wsId"] for img in detail["images"]}, {ws_a, ws_b})
+
+        status, saved = self.request(
+            f"/api/annotations?ws={ws_b}",
+            "POST",
+            {"name": "b1.png", "favorite": True, "rating": 4, "tags": ["pick"]},
+        )
+        self.assertEqual(status, 200, saved)
+        detail = self.request(f"/api/album?id={album_id}")[1]
+        image_b = next(img for img in detail["images"] if img["wsId"] == ws_b)
+        self.assertTrue(image_b["favorite"])
+        self.assertEqual(image_b["rating"], 4)
+        self.assertEqual(image_b["tags"], ["pick"])
+
+        status, added = self.request(
+            "/api/albums",
+            "POST",
+            {
+                "action": "add_items",
+                "id": album_id,
+                "items": [{"ws": ws_a, "name": "a1.png"}],
+            },
+        )
+        self.assertEqual(status, 200, added)
+        self.assertEqual(added["added"], 0)
+
+        status, renamed = self.request(
+            "/api/albums",
+            "POST",
+            {"action": "rename", "id": album_id, "name": "我的精选"},
+        )
+        self.assertEqual(status, 200, renamed)
+        self.assertEqual(renamed["album"]["name"], "我的精选")
+
+        (self.img_b / "b1.png").unlink()
+        detail = self.request(f"/api/album?id={album_id}")[1]
+        self.assertEqual(len(detail["images"]), 1)
+        self.assertEqual(detail["missing"], 1)
+
+        status, removed = self.request(
+            "/api/albums",
+            "POST",
+            {
+                "action": "remove_items",
+                "id": album_id,
+                "items": [{"ws": ws_b, "name": "b1.png"}],
+            },
+        )
+        self.assertEqual(status, 200, removed)
+        self.assertEqual(removed["removed"], 1)
+        detail = self.request(f"/api/album?id={album_id}")[1]
+        self.assertEqual(len(detail["images"]), 1)
+        self.assertEqual(detail["missing"], 0)
+
+        status, err = self.request(
+            "/api/albums",
+            "POST",
+            {
+                "action": "create",
+                "name": "bad",
+                "items": [{"ws": ws_a, "name": "missing.png"}],
+            },
+        )
+        self.assertEqual(status, 400, err)
+
+        status, deleted = self.request(
+            "/api/albums", "POST", {"action": "delete", "id": album_id}
+        )
+        self.assertEqual(status, 200, deleted)
+        self.assertEqual(self.request("/api/albums")[1]["albums"], [])
+
+    def test_album_item_survives_workspace_remove_and_readd(self):
+        ws_a = self.workspaces()["workspaces"][0]["id"]
+        ws_b = self.add_img_b()
+        self.images(ws_a)
+        self.images(ws_b)
+
+        status, created = self.request(
+            "/api/albums",
+            "POST",
+            {
+                "action": "create",
+                "name": "跨区",
+                "items": [
+                    {"ws": ws_a, "name": "a1.png"},
+                    {"ws": ws_b, "name": "b1.png"},
+                ],
+            },
+        )
+        self.assertEqual(status, 200, created)
+        album_id = created["album"]["id"]
+
+        status, _removed = self.request(
+            "/api/workspaces", "POST", {"action": "remove", "id": ws_b}
+        )
+        self.assertEqual(status, 200)
+        detail = self.request(f"/api/album?id={album_id}")[1]
+        self.assertEqual(len(detail["images"]), 1)
+        self.assertEqual(detail["missing"], 1)
+
+        new_ws_b = self.add_img_b()
+        detail = self.request(f"/api/album?id={album_id}")[1]
+        self.assertEqual(len(detail["images"]), 2)
+        self.assertEqual(detail["missing"], 0)
+        image_b = next(img for img in detail["images"] if img["name"] == "b1.png")
+        self.assertEqual(image_b["wsId"], new_ws_b)
+
+    def test_annotations_batch_is_cross_workspace_and_atomic(self):
+        # 两个工作区放同名图片，验证批量接口按 ws + name 区分图片
+        (self.img_b / "a1.png").write_bytes(PNG_2X2)
+        ws_a = self.workspaces()["workspaces"][0]["id"]
+        ws_b = self.add_img_b()
+        epoch = self.images(ws_a)["annotations_epoch"]
+
+        status, saved = self.request(
+            "/api/annotations/batch",
+            "POST",
+            {
+                "epoch": epoch,
+                "items": [
+                    {
+                        "ws": ws_a,
+                        "name": "a1.png",
+                        "favorite": True,
+                        "rating": 4,
+                        "tags": ["x"],
+                    },
+                    {
+                        "ws": ws_b,
+                        "name": "a1.png",
+                        "favorite": False,
+                        "rating": 2,
+                        "tags": ["y"],
+                    },
+                ],
+            },
+        )
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(len(saved["annotations"]), 2)
+        self.assertEqual(saved["annotations"][0]["annotation"]["rating"], 4)
+        self.assertEqual(saved["annotations"][1]["annotation"]["rating"], 2)
+        self.assertEqual(self.images(ws_a)["annotations"]["a1.png"]["rating"], 4)
+        self.assertEqual(self.images(ws_b)["annotations"]["a1.png"]["rating"], 2)
+
+        # 重新加载标注后，旧 epoch 的整批请求必须整体拒绝
+        annotations.flush_annotations()
+        annotations.reload_annotations()
+        status, err = self.request(
+            "/api/annotations/batch",
+            "POST",
+            {
+                "epoch": epoch,
+                "items": [{"ws": ws_a, "name": "a1.png", "rating": 1}],
+            },
+        )
+        self.assertEqual(status, 409, err)
+        self.assertEqual(self.images(ws_a)["annotations"]["a1.png"]["rating"], 4)
+
+        # 只要有一条图片不存在，整批都不能写入
+        status, err = self.request(
+            "/api/annotations/batch",
+            "POST",
+            {
+                "items": [
+                    {"ws": ws_a, "name": "a1.png", "rating": 5},
+                    {"ws": ws_b, "name": "missing.png", "rating": 1},
+                ],
+            },
+        )
+        self.assertEqual(status, 404, err)
+        self.assertEqual(self.images(ws_a)["annotations"]["a1.png"]["rating"], 4)
+
+    def test_album_prune_missing_removes_deleted_workspace_items(self):
+        ws_a = self.workspaces()["workspaces"][0]["id"]
+        ws_b = self.add_img_b()
+        self.images(ws_a)
+        self.images(ws_b)
+        status, created = self.request(
+            "/api/albums",
+            "POST",
+            {
+                "action": "create",
+                "name": "待清理",
+                "items": [
+                    {"ws": ws_a, "name": "a1.png"},
+                    {"ws": ws_b, "name": "b1.png"},
+                ],
+            },
+        )
+        self.assertEqual(status, 200, created)
+        album_id = created["album"]["id"]
+
+        status, _removed = self.request(
+            "/api/workspaces", "POST", {"action": "remove", "id": ws_b}
+        )
+        self.assertEqual(status, 200)
+        detail = self.request(f"/api/album?id={album_id}")[1]
+        self.assertEqual(detail["missing"], 1)
+
+        # 已删除的工作区无法通过 remove_items 解析，必须由服务端直接清理
+        status, pruned = self.request(
+            "/api/albums",
+            "POST",
+            {"action": "prune_missing", "id": album_id},
+        )
+        self.assertEqual(status, 200, pruned)
+        self.assertEqual(pruned["removed"], 1)
+        self.assertEqual(pruned["album"]["count"], 1)
+        self.assertEqual(pruned["albums"][0]["count"], 1)
+        detail = self.request(f"/api/album?id={album_id}")[1]
+        self.assertEqual(detail["missing"], 0)
+        self.assertEqual(len(detail["images"]), 1)
+
+        status, pruned_again = self.request(
+            "/api/albums",
+            "POST",
+            {"action": "prune_missing", "id": album_id},
+        )
+        self.assertEqual(status, 200, pruned_again)
+        self.assertEqual(pruned_again["removed"], 0)
+
+    def test_album_prune_skips_temporarily_unavailable_workspace(self):
+        ws_a = self.workspaces()["workspaces"][0]["id"]
+        ws_b = self.add_img_b()
+        self.images(ws_a)
+        self.images(ws_b)
+        status, created = self.request(
+            "/api/albums",
+            "POST",
+            {
+                "action": "create",
+                "name": "临时不可用",
+                "items": [
+                    {"ws": ws_a, "name": "a1.png"},
+                    {"ws": ws_b, "name": "b1.png"},
+                ],
+            },
+        )
+        self.assertEqual(status, 200, created)
+        album_id = created["album"]["id"]
+
+        # B 工作区已从注册表删除，应该清理；A 只是目录暂时不可用，必须保留
+        status, _removed = self.request(
+            "/api/workspaces", "POST", {"action": "remove", "id": ws_b}
+        )
+        self.assertEqual(status, 200)
+        moved = self.base / "imgA-moved"
+        self.img_a.rename(moved)
+        status, pruned = self.request(
+            "/api/albums",
+            "POST",
+            {"action": "prune_missing", "id": album_id},
+        )
+        self.assertEqual(status, 200, pruned)
+        self.assertEqual(pruned["removed"], 1)
+        self.assertEqual(pruned["skipped"], 1)
+        self.assertEqual(pruned["skipped_workspaces"], 1)
+        self.assertEqual(pruned["album"]["count"], 1)
+
+        # 目录恢复后，A 的相簿引用仍然存在
+        moved.rename(self.img_a)
+        detail = self.request(f"/api/album?id={album_id}")[1]
+        self.assertEqual(detail["missing"], 0)
+        self.assertEqual(len(detail["images"]), 1)
+        self.assertEqual(detail["images"][0]["name"], "a1.png")
+
+    def test_albums_reload_and_write_failure(self):
+        ws_a = self.workspaces()["workspaces"][0]["id"]
+        status, created = self.request(
+            "/api/albums",
+            "POST",
+            {
+                "action": "create",
+                "name": "内存相簿",
+                "items": [{"ws": ws_a, "name": "a1.png"}],
+            },
+        )
+        self.assertEqual(status, 200, created)
+        album_id = created["album"]["id"]
+
+        # 模拟服务运行期间手动替换 albums.json
+        paths.ALBUMS_PATH.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "albums": [
+                        {
+                            "id": "al_from_disk",
+                            "name": "磁盘相簿",
+                            "createdAt": 1,
+                            "updatedAt": 1,
+                            "items": [
+                                {
+                                    "root": str(self.img_a),
+                                    "name": "a1.png",
+                                    "addedAt": 1,
+                                }
+                            ],
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            "utf-8",
+        )
+        self.assertEqual(self.request("/api/albums")[1]["albums"][0]["name"], "内存相簿")
+        status, reloaded = self.request("/api/albums/reload", "POST")
+        self.assertEqual(status, 200, reloaded)
+        self.assertEqual(reloaded["album_count"], 1)
+        self.assertEqual(reloaded["albums"][0]["name"], "磁盘相簿")
+        self.assertEqual(self.request("/api/albums")[1]["albums"][0]["name"], "磁盘相簿")
+
+        # 把相簿文件路径换成目录，模拟写盘失败；接口应报错且内存状态回滚
+        paths.ALBUMS_PATH.unlink()
+        paths.ALBUMS_PATH.mkdir()
+        status, err = self.request(
+            "/api/albums",
+            "POST",
+            {"action": "rename", "id": "al_from_disk", "name": "不应保存"},
+        )
+        self.assertEqual(status, 500, err)
+        self.assertIn("保存相簿失败", err["error"])
+        current = self.request("/api/albums")[1]
+        self.assertEqual(current["albums"][0]["name"], "磁盘相簿")
+
+        status, err = self.request(
+            "/api/albums",
+            "POST",
+            {
+                "action": "remove_items",
+                "id": "al_from_disk",
+                "items": [{"ws": ws_a, "name": "a1.png"}],
+            },
+        )
+        self.assertEqual(status, 500, err)
+        detail = self.request("/api/album?id=al_from_disk")[1]
+        self.assertEqual(len(detail["images"]), 1)
 
     def test_scanning_one_workspace_does_not_block_another(self):
         ws_a = self.workspaces()["workspaces"][0]["id"]

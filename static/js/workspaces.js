@@ -1,13 +1,10 @@
 /* 工作区：注册表、顶栏切换与当前客户端选中的工作区 */
 
 import { state, emit, on, savePref } from './state.js';
-import { $ } from './dom.js';
 import { fetchWorkspaces } from './api.js';
-import { refreshDropdown } from './dropdown.js';
 import { syncURL } from './url.js';
 import { loadImages, showBannerError } from './data.js';
 
-const selectEl = $('#workspaceSelect');
 const LIST_REFRESH_MIN_INTERVAL = 5000;
 
 let initialized = false;
@@ -26,26 +23,6 @@ export function runWorkspaceMutation(task) {
   return enqueueWorkspaceOp(task);
 }
 
-function renderOptions() {
-  if (!selectEl) return;
-  selectEl.innerHTML = '';
-  for (const ws of state.workspaces) {
-    const opt = document.createElement('option');
-    opt.value = ws.id;
-    opt.textContent = ws.name;
-    opt.title = `${ws.name}\n${ws.root}`;
-    selectEl.appendChild(opt);
-  }
-  selectEl.value = state.wsId;
-  refreshDropdown(selectEl);
-  const ref = selectEl._dd;
-  const current = state.workspaces.find((ws) => ws.id === state.wsId);
-  if (ref && current) {
-    ref.trigger.title = `工作区：${current.name}\n${current.root}`;
-    ref.trigger.setAttribute('aria-label', `切换工作区（当前：${current.name}）`);
-  }
-}
-
 function setWorkspaceList(workspaces, fallbackActive, isLocal) {
   const prev = state.wsId;
   state.workspaces = workspaces;
@@ -58,32 +35,45 @@ function setWorkspaceList(workspaces, fallbackActive, isLocal) {
   }
   state.wsId = next;
   if (next) savePref('cg.ws', next);
-  renderOptions();
   return next !== prev;
 }
 
 function notifyWorkspaceChange() {
-  // 各模块自己监听 workspace:changed 清理各自的临时状态
-  emit('workspace:changed');
+  // 各模块自己监听 view:changed 清理各自的临时状态
+  emit('view:changed');
   syncURL();
 }
 
 export async function switchWorkspace(id) {
-  if (!id || id === state.wsId || !state.workspaces.some((w) => w.id === id)) return;
+  if (!id || !state.workspaces.some((w) => w.id === id)) return;
+  if (id === state.wsId && !state.albumId) return;
   state.wsId = id;
+  state.albumId = '';
   savePref('cg.ws', id);
-  renderOptions();
   notifyWorkspaceChange();
   await loadImages();
 }
 
 export async function applyWorkspacePayload(data, { reloadOnChange = true } = {}) {
   const workspaces = Array.isArray(data.workspaces) ? data.workspaces : [];
+  const beforeNames = new Map(state.workspaces.map((item) => [item.id, item.name]));
+  const beforeList = JSON.stringify(state.workspaces.map((item) => [item.id, item.name]));
   const changed = setWorkspaceList(workspaces, data.active || '', data.is_local);
   emit('workspaces:updated');
-  if (changed && reloadOnChange) {
-    notifyWorkspaceChange();
-    await loadImages();
+  if (reloadOnChange) {
+    const listChanged = beforeList !== JSON.stringify(
+      state.workspaces.map((item) => [item.id, item.name]),
+    );
+    const activeNameChanged = !!state.wsId && state.workspaces.some(
+      (item) => item.id === state.wsId && item.name !== beforeNames.get(item.id),
+    );
+    if (changed) {
+      notifyWorkspaceChange();
+      await loadImages();
+    } else if ((state.albumId && listChanged) || activeNameChanged) {
+      // 相簿条目或当前图片上的工作区名称可能已变化，重新拉取当前视图
+      await loadImages();
+    }
   }
   return changed;
 }
@@ -111,13 +101,6 @@ export async function initWorkspaces() {
   if (initialized) return;
   initialized = true;
 
-  if (selectEl) {
-    selectEl.addEventListener('change', () => {
-      const value = selectEl.value;
-      if (value && value !== state.wsId) switchWorkspace(value);
-    });
-  }
-
   try {
     const data = await fetchWorkspaces();
     lastListRefresh = Date.now();
@@ -139,6 +122,4 @@ export async function initWorkspaces() {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) refreshWorkspaces();
   });
-  syncURL();
-  await loadImages();
 }

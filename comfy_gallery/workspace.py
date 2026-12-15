@@ -141,6 +141,11 @@ def ws_root(ws_id: str) -> str:
         return STATE["workspaces"][ws_id]["root"]
 
 
+def workspace_name(ws_id: str) -> str:
+    with _lock:
+        return STATE["workspaces"][ws_id]["name"]
+
+
 def add_workspace(root: str, name: str = "") -> tuple[dict | None, str | None]:
     root = util.abs_root(root)
     if not root:

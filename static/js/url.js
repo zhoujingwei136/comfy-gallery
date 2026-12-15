@@ -1,9 +1,11 @@
 /* 地址栏状态：刷新、分享链接时恢复当前视图 */
 
 import { state, DEFAULT_TILE_SIZE } from './state.js';
+import { normalizeAssetRef } from './assets.js';
 
 export function readURLState() {
   const params = new URLSearchParams(location.search);
+  if (params.has('album')) state.albumId = params.get('album') || '';
   if (params.has('ws')) state.wsId = params.get('ws') || '';
   if (params.has('q')) state.q = params.get('q') || '';
   state.inPrompt = params.get('p') === '1';
@@ -27,19 +29,20 @@ export function readURLState() {
     const size = parseInt(params.get('size'), 10);
     if (Number.isFinite(size)) state.tileSize = Math.min(420, Math.max(120, size));
   }
-  if (params.has('cluster')) state.clusterName = params.get('cluster') || '';
+  if (params.has('cluster')) state.clusterName = normalizeAssetRef(params.get('cluster') || '');
   state.clusterMode = params.get('cmode') === 'similar' ? 'similar' : 'same';
   state.favoriteOnly = params.get('fav') === '1';
   if (['1', '2', '3', '4', 'unrated'].includes(params.get('rating') || '')) {
     state.rating = params.get('rating');
   }
   if (params.has('tag')) state.tag = params.get('tag') || '';
-  if (params.has('image')) state.pendingImage = params.get('image') || '';
+  if (params.has('image')) state.pendingImage = normalizeAssetRef(params.get('image') || '');
 }
 
 export function syncURL() {
   const params = new URLSearchParams();
-  if (state.workspaces.length > 1 && state.wsId) params.set('ws', state.wsId);
+  if (state.albumId) params.set('album', state.albumId);
+  else if (state.workspaces.length > 1 && state.wsId) params.set('ws', state.wsId);
   if (state.q) params.set('q', state.q);
   if (state.inPrompt) params.set('p', '1');
   if (state.model) params.set('model', state.model);

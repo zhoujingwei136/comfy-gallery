@@ -8,6 +8,7 @@ import { fetchMeta, revealImage } from './api.js';
 import { MetadataView } from './components/metadata-view.js';
 import { findSamePromptImages, findSimilarPromptImages } from './similarity.js';
 import { syncURL } from './url.js';
+import { assetKey } from './assets.js';
 
 const viewerEl = $('#viewer');
 const viewerImg = $('#viewerImg');
@@ -97,11 +98,11 @@ function openFullscreenImage(img) {
 
 function openViewerByName(name) {
   let list = state.view;
-  let idx = list.findIndex((img) => img.name === name);
+  let idx = list.findIndex((img) => assetKey(img) === name || img.name === name);
   if (idx < 0) {
     // 深链里的图片不在当前筛选结果中时，退回整个图库中定位
     list = state.images;
-    idx = list.findIndex((img) => img.name === name);
+    idx = list.findIndex((img) => assetKey(img) === name || img.name === name);
   }
   if (idx < 0) {
     toast('图片不存在或已被移动');
@@ -152,12 +153,12 @@ function showCurrent() {
   if (!img) return;
 
   if (!imageOnlyMode) {
-    state.openImageName = img.name;
+    state.openImageName = state.albumId ? assetKey(img) : img.name;
     syncURL();
   }
 
   viewerName.textContent = img.file;
-  viewerName.title = img.name;
+  viewerName.title = img.wsName ? `${img.wsName} / ${img.name}` : img.name;
   viewerPos.textContent = `${viewerIndex + 1} / ${list.length}`;
   navPrev.disabled = false;
   navNext.disabled = false;
@@ -283,16 +284,18 @@ function startSlideshow() {
       const j = Math.floor(Math.random() * (i + 1));
       [list[i], list[j]] = [list[j], list[i]];
     }
-    const currentIdx = list.findIndex((img) => img.name === current.name);
+    const currentKey = assetKey(current);
+    const currentIdx = list.findIndex((img) => assetKey(img) === currentKey);
     if (currentIdx > 0) list.unshift(list.splice(currentIdx, 1)[0]);
   }
 
   slideshowBaseList = base;
   viewerList = list;
-  const idx = list.findIndex((img) => img.name === current.name);
+  const currentKey = assetKey(current);
+  const idx = list.findIndex((img) => assetKey(img) === currentKey);
   viewerIndex = idx >= 0 ? idx : 0;
   slideshowPlaying = true;
-  if (viewerList[viewerIndex].name !== current.name) {
+  if (assetKey(viewerList[viewerIndex]) !== currentKey) {
     showCurrent();
   } else {
     viewerPos.textContent = `${viewerIndex + 1} / ${viewerList.length}`;
@@ -317,7 +320,7 @@ function stopSlideshow({ restoreList = true, restoreImmersive = true } = {}) {
     const cur = currentImage();
     viewerList = slideshowBaseList;
     if (cur) {
-      const idx = viewerList.findIndex((img) => img.name === cur.name);
+      const idx = viewerList.findIndex((img) => assetKey(img) === assetKey(cur));
       if (idx >= 0) viewerIndex = idx;
     }
     const total = (viewerList || []).length;
@@ -483,7 +486,7 @@ function renderRelated(img) {
   relatedViewAll.classList.toggle('hidden', matches.length <= 1);
   relatedStrip.innerHTML = '';
 
-  const others = matches.filter((m) => m.img.name !== img.name).slice(0, 6);
+  const others = matches.filter((m) => assetKey(m.img) !== assetKey(img)).slice(0, 6);
   if (!others.length) {
     const empty = document.createElement('div');
     empty.className = 'related-empty';
@@ -508,7 +511,7 @@ function renderRelated(img) {
     thumb.src = thumbURL(item);
     thumb.alt = '';
     btn.appendChild(thumb);
-    btn.addEventListener('click', () => emit('viewer:open-name', item.name));
+    btn.addEventListener('click', () => emit('viewer:open-name', assetKey(item)));
     relatedStrip.appendChild(btn);
   }
 }
@@ -520,7 +523,7 @@ async function loadRaw() {
   if (!img.has_prompt) { rawContent.textContent = '这张图片没有内嵌生成信息。'; return; }
   rawContent.textContent = '读取中…';
   try {
-    const data = await fetchMeta(img.name);
+    const data = await fetchMeta(img.name, img.wsId);
     const parts = [];
     if (data.prompt) {
       parts.push(`<div class="raw-label">prompt</div>${esc(JSON.stringify(data.prompt, null, 2))}`);
@@ -700,7 +703,7 @@ export function initViewer() {
   on('viewer:open-fullscreen', openFullscreenImage);
   on('viewer:close', closeViewer);
   on('view:updated', openPendingDeepLink);
-  on('workspace:changed', () => {
+  on('view:changed', () => {
     state.pendingImage = '';
     state.openImageName = '';
     closeViewer();
@@ -719,7 +722,7 @@ export function initViewer() {
     const img = currentImage();
     if (!img) return;
     try {
-      await revealImage(img.name);
+      await revealImage(img.name, img.wsId);
     } catch { toast('打开失败'); }
   });
 
@@ -955,7 +958,7 @@ export function initViewer() {
       if (!img) return;
       const which = btn.dataset.copyRaw;
       try {
-        const data = await fetchMeta(img.name);
+        const data = await fetchMeta(img.name, img.wsId);
         copyText(data[which] ? JSON.stringify(data[which], null, 2) : '');
       } catch { toast('读取失败'); }
     });

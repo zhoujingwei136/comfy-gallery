@@ -4,6 +4,8 @@ import { state, GAP, MAX_COLS, DEFAULT_TILE_SIZE, MIN_TILE_SIZE, MAX_TILE_SIZE, 
 import { $ } from './dom.js';
 import { syncURL } from './url.js';
 import { GalleryTile } from './components/gallery-tile.js';
+import { assetKey } from './assets.js';
+import { isSelected } from './selection.js';
 
 const gridEl = $('#grid');
 const emptyEl = $('#empty');
@@ -19,7 +21,7 @@ function updateTileMark(img) {
 }
 
 function updateCompareMark(img) {
-  const idx = compareSelection.indexOf(img.name);
+  const idx = compareSelection.indexOf(assetKey(img));
   img._tile?.setCompareLetter(idx >= 0 ? (idx === 0 ? 'A' : 'B') : null);
 }
 
@@ -48,7 +50,7 @@ export function renderView() {
       || state.date !== 'all' || state.clusterName
       || state.favoriteOnly || state.rating || state.tag;
     if (!state.images.length) {
-      emptyTextEl.textContent = '这个目录里还没有图片';
+      emptyTextEl.textContent = state.albumId ? '这个相簿里还没有图片' : '这个目录里还没有图片';
       emptyResetEl.classList.add('hidden');
     } else {
       emptyTextEl.textContent = '没有符合条件的图片';
@@ -65,11 +67,14 @@ export function renderView() {
       onOpen: (image) => emit('viewer:open', state.view.indexOf(image)),
       onComparePick: (image) => emit('compare:pick', image),
       onToggleFavorite: (image) => emit('annotation:toggle-favorite', image),
+      onSelect: (image) => emit('selection:toggle', image),
+      showWorkspace: !!state.albumId,
     });
     tile.mount(frag);
     img._aspect = tile.aspect;
     img._el = tile.el;
     img._tile = tile;
+    tile.setSelected(isSelected(img));
   }
 
   gridEl.appendChild(frag);
@@ -125,10 +130,16 @@ function layout() {
 
 export function initGallery() {
   on('view:render', renderView);
-  on('annotations:changed', ({ img }) => updateTileMark(img));
-  on('compare:selection', (names) => {
-    compareSelection = Array.isArray(names) ? names : [];
+  on('annotations:changed', ({ img, images }) => {
+    const changed = Array.isArray(images) ? images : (img ? [img] : []);
+    for (const item of changed) updateTileMark(item);
+  });
+  on('compare:selection', (keys) => {
+    compareSelection = Array.isArray(keys) ? keys : [];
     applyCompareMarks();
+  });
+  on('selection:changed', () => {
+    for (const img of state.view) img._tile?.setSelected(isSelected(img));
   });
 
   tileSizeEl.value = String(state.tileSize);

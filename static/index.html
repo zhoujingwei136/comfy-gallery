@@ -128,6 +128,7 @@
     </div>
 
     <div class="controls-tail">
+      <button id="multiSelectBtn" class="ghost-btn" type="button" title="进入多选模式">多选</button>
       <button id="resetFilters" class="ghost-btn" title="清除所有筛选条件">重置</button>
       <button id="filtersDone" class="primary-btn filters-done" type="button">完成</button>
     </div>
@@ -151,16 +152,51 @@
     <button id="refreshBtn" class="icon-btn" title="重新扫描目录">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>
     </button>
-    <select id="workspaceSelect" class="ws-select" title="切换工作区" aria-label="切换工作区"></select>
+    <button id="sidebarToggle" class="icon-btn" type="button" title="工作区与相簿" aria-label="工作区与相簿" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4-8 4-8-4 8-4z"/><path d="M4 11l8 4 8-4"/><path d="M4 15l8 4 8-4"/></svg>
+    </button>
     <button id="settingsBtn" class="icon-btn" title="设置与工作区">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.96 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/></svg>
     </button>
   </div>
 </header>
 
-<div id="filtersBackdrop" class="filters-backdrop"></div>
+<div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
 
-<div id="stickyFilters" class="sticky-filters">
+<div id="appShell" class="app-shell">
+  <aside id="viewSidebar" class="view-sidebar" aria-label="工作区和相簿">
+    <div class="view-sidebar-head">
+      <span class="view-sidebar-title">视图</span>
+      <button id="sidebarCloseBtn" class="icon-btn view-sidebar-close" type="button" title="收起侧栏" aria-label="收起侧栏">✕</button>
+    </div>
+    <div class="view-sidebar-section">
+      <div class="view-sidebar-section-head"><span>工作区</span></div>
+      <div id="sidebarWorkspaces" class="sidebar-list"></div>
+    </div>
+    <div class="view-sidebar-section">
+      <div class="view-sidebar-section-head">
+        <span>相簿</span>
+        <button id="newAlbumBtn" class="ghost-btn sidebar-add-btn" type="button" title="新建相簿" aria-label="新建相簿">＋</button>
+      </div>
+      <div id="sidebarAlbums" class="sidebar-list"></div>
+    </div>
+  </aside>
+
+  <div id="appMain" class="app-main">
+    <div id="albumHeader" class="album-header hidden">
+      <div class="album-header-text">
+        <strong id="albumHeaderName">相簿</strong>
+        <span id="albumHeaderMeta"></span>
+      </div>
+      <div class="album-header-actions">
+        <button id="albumRenameBtn" class="ghost-btn" type="button">重命名</button>
+        <button id="albumDeleteBtn" class="ghost-btn" type="button">删除相簿</button>
+      </div>
+    </div>
+
+    <div id="filtersBackdrop" class="filters-backdrop"></div>
+
+    <div id="stickyFilters" class="sticky-filters">
   <div id="activeFilters" class="active-filters hidden">
     <span class="filter-chip cluster-chip" id="relatedChip">
       <span class="cluster-modes" id="clusterModes" role="tablist" aria-label="提示词匹配方式">
@@ -179,16 +215,32 @@
 
 <main id="grid" class="grid" aria-live="polite"></main>
 
-<div id="empty" class="empty hidden">
-  <div class="empty-icon">◍</div>
-  <p id="emptyText">没有找到图片</p>
-  <button id="emptyReset" class="ghost-btn hidden">清除筛选</button>
+    <div id="empty" class="empty hidden">
+      <div class="empty-icon">◍</div>
+      <p id="emptyText">没有找到图片</p>
+      <button id="emptyReset" class="ghost-btn hidden">清除筛选</button>
+    </div>
+  </div>
 </div>
 
 <!-- 图片对比浮层由 CompareView 组件挂载；这里是选择模式提示条 -->
 <div id="compareBar" class="compare-bar hidden" role="status">
   <span id="compareBarText">选择两张图片进行对比</span>
   <button id="compareCancel" class="ghost-btn" type="button">取消</button>
+</div>
+
+<div id="selectionBar" class="selection-bar hidden" role="region" aria-label="已选图片操作">
+  <span id="selectionCount" class="selection-count">已选 0 张</span>
+  <button type="button" id="selFavorite" class="ghost-btn">收藏</button>
+  <button type="button" id="selUnfavorite" class="ghost-btn">取消收藏</button>
+  <button type="button" id="selRating" class="ghost-btn">评分…</button>
+  <button type="button" id="selTag" class="ghost-btn">标签…</button>
+  <button type="button" id="selAlbum" class="ghost-btn">加入相簿…</button>
+  <button type="button" id="selRemoveAlbum" class="ghost-btn hidden">移出当前相簿</button>
+  <button type="button" id="selCompare" class="ghost-btn hidden">对比</button>
+  <button type="button" id="selSelectAll" class="ghost-btn">全选当前结果</button>
+  <button type="button" id="selClear" class="ghost-btn">清空</button>
+  <button type="button" id="selDone" class="ghost-btn">完成</button>
 </div>
 
 <div id="toast" class="toast"></div>
@@ -299,7 +351,7 @@
   <form method="dialog" class="settings-inner">
     <div class="settings-head">
       <h2>设置</h2>
-      <button class="icon-btn" id="setClose" value="cancel" aria-label="关闭">✕</button>
+      <button type="button" class="icon-btn" id="setClose" aria-label="关闭">✕</button>
     </div>
 
     <div class="settings-body">
@@ -349,10 +401,100 @@
         </div>
         <button type="button" id="reloadAnnotations" class="ghost-btn">重新加载标注</button>
       </div>
+
+      <div class="cache-box hidden" id="albumReloadBox">
+        <div class="cache-meta">
+          <span class="cache-title">相簿文件</span>
+          <span class="cache-info">手动修改或恢复 albums.json 后可重新加载</span>
+          <span class="cache-status" id="albumStatus"></span>
+        </div>
+        <button type="button" id="reloadAlbums" class="ghost-btn">重新加载相簿</button>
+      </div>
     </div>
 
     <div class="settings-foot">
-      <button value="cancel" class="primary-btn">关闭</button>
+      <button type="button" id="setCloseBottom" class="primary-btn">关闭</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="selectionRatingDialog" class="mini-dialog">
+  <form method="dialog" class="mini-dialog-inner">
+    <div class="mini-dialog-head">
+      <h2>批量评分</h2>
+      <button class="icon-btn" value="cancel" aria-label="关闭">✕</button>
+    </div>
+    <div class="mini-dialog-body">
+      <div class="batch-rating-buttons">
+        <button type="button" class="ghost-btn batch-rating-btn" data-rating="1">★ 1</button>
+        <button type="button" class="ghost-btn batch-rating-btn" data-rating="2">★ 2</button>
+        <button type="button" class="ghost-btn batch-rating-btn" data-rating="3">★ 3</button>
+        <button type="button" class="ghost-btn batch-rating-btn" data-rating="4">★ 4</button>
+        <button type="button" class="ghost-btn batch-rating-btn" data-rating="5">★ 5</button>
+        <button type="button" class="ghost-btn batch-rating-btn" data-rating="0">清除评分</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="selectionTagDialog" class="mini-dialog">
+  <form method="dialog" class="mini-dialog-inner">
+    <div class="mini-dialog-head">
+      <h2>批量标签</h2>
+      <button type="button" id="batchTagCloseBtn" class="icon-btn" aria-label="关闭">✕</button>
+    </div>
+    <div class="mini-dialog-body">
+      <div>
+        <div class="section-title">选中图片的标签</div>
+        <div id="batchTagChips" class="batch-tag-chips"></div>
+      </div>
+      <div class="batch-tag-field">
+        <div class="section-title">添加标签</div>
+        <div class="batch-tag-input-row">
+          <input id="batchTagInput" type="text" maxlength="32" autocomplete="off"
+            placeholder="输入或选择已有标签" role="combobox" aria-autocomplete="list"
+            aria-expanded="false" aria-controls="batchTagSuggest" aria-label="添加标签">
+          <button type="button" id="batchTagAddBtn" class="batch-tag-add-btn">添加</button>
+        </div>
+        <div id="batchTagSuggest" class="batch-tag-suggest hidden" role="listbox" aria-label="已有标签"></div>
+      </div>
+      <div class="mini-dialog-actions">
+        <button type="button" id="batchTagDoneBtn" class="primary-btn">完成</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="albumNameDialog" class="mini-dialog">
+  <form method="dialog" class="mini-dialog-inner">
+    <div class="mini-dialog-head">
+      <h2 id="albumNameTitle">新建相簿</h2>
+      <button type="button" id="albumNameCloseBtn" class="icon-btn" aria-label="关闭">✕</button>
+    </div>
+    <div class="mini-dialog-body">
+      <label class="field">
+        <span>相簿名称</span>
+        <input id="albumNameInput" type="text" maxlength="60" autocomplete="off">
+      </label>
+      <div class="mini-dialog-actions">
+        <button type="button" id="albumNameCancelBtn" class="ghost-btn">取消</button>
+        <button type="button" id="albumNameSaveBtn" class="primary-btn">保存</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="albumPickerDialog" class="mini-dialog">
+  <form method="dialog" class="mini-dialog-inner">
+    <div class="mini-dialog-head">
+      <h2>添加到相簿</h2>
+      <button class="icon-btn" value="cancel" aria-label="关闭">✕</button>
+    </div>
+    <div class="mini-dialog-body">
+      <div id="albumPickerList" class="album-picker-list"></div>
+      <div class="mini-dialog-actions">
+        <button type="button" id="albumPickerNewBtn" class="ghost-btn">新建相簿…</button>
+      </div>
     </div>
   </form>
 </dialog>

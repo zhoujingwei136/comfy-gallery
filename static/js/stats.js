@@ -7,6 +7,12 @@ import { StatsView } from './components/stats-view.js';
 const statsBtn = $('#statsBtn');
 let view = null;
 
+function rootLabel() {
+  return state.albumId
+    ? `相簿：${state.albumName || state.albumId}`
+    : state.root;
+}
+
 export function initStats() {
   view = new StatsView({
     onClose: () => {
@@ -23,13 +29,13 @@ export function initStats() {
     }
     statsBtn.classList.add('active');
     statsBtn.setAttribute('aria-expanded', 'true');
-    view.open(state.images, state.root);
+    view.open(state.images, rootLabel());
   });
 
   on('images:updated', () => {
-    if (view?.isOpen()) view.setData(state.images, state.root);
+    if (view?.isOpen()) view.setData(state.images, rootLabel());
   });
   on('annotations:changed', () => {
-    if (view?.isOpen()) view.setData(state.images, state.root);
+    if (view?.isOpen()) view.setData(state.images, rootLabel());
   });
 }

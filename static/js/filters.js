@@ -6,6 +6,7 @@ import { syncURL } from './url.js';
 import { refreshDropdown } from './dropdown.js';
 import { parseSearchQuery, matchSearchQuery, describeSearchToken } from './search-syntax.js';
 import { findSamePromptImages, findSimilarPromptImages } from './similarity.js';
+import { assetKey } from './assets.js';
 
 const searchEl = $('#search');
 const searchPromptEl = $('#searchPrompt');
@@ -64,13 +65,15 @@ export function applyFilters() {
   let clusterBase = null;
   let clusterNames = null;
   if (state.clusterName) {
-    const base = state.images.find((img) => img.name === state.clusterName);
+    const base = state.images.find(
+      (img) => assetKey(img) === state.clusterName || img.name === state.clusterName,
+    );
     if (base) {
       clusterBase = base;
       const matches = state.clusterMode === 'similar'
         ? findSimilarPromptImages(base, state.images)
         : findSamePromptImages(base, state.images);
-      clusterNames = new Set(matches.map((m) => m.img.name));
+      clusterNames = new Set(matches.map((m) => assetKey(m.img)));
     } else {
       state.clusterName = '';
     }
@@ -78,7 +81,7 @@ export function applyFilters() {
 
   state.view = state.images.filter((img) => {
     if (tokens.length && !matchSearchQuery(img, tokens, state.inPrompt)) return false;
-    if (clusterNames && !clusterNames.has(img.name)) return false;
+    if (clusterNames && !clusterNames.has(assetKey(img))) return false;
     if (state.model && img.model !== state.model) return false;
     if (state.sampler && img.sampler !== state.sampler) return false;
     if (state.favoriteOnly && !img.favorite) return false;
@@ -300,7 +303,7 @@ export function resetFilters({ keepSort = true } = {}) {
 
 function openCluster(baseImg, mode = 'same') {
   if (!baseImg || !(baseImg.positive || baseImg.negative)) return;
-  state.clusterName = baseImg.name;
+  state.clusterName = assetKey(baseImg);
   state.clusterMode = mode === 'similar' ? 'similar' : 'same';
   state.q = '';
   state.inPrompt = false;
@@ -450,7 +453,7 @@ export function initFilters() {
   on('cluster:open', openCluster);
   on('filters:reset-all', () => resetFilters({ keepSort: false }));
   on('filters:close', closeFilters);
-  on('workspace:changed', () => {
+  on('view:changed', () => {
     closeFilters();
     resetFilters();
   });

@@ -64,22 +64,23 @@ export function fmtShortDateTime(ms) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function wsQuery() {
-  return state.wsId ? `ws=${encodeURIComponent(state.wsId)}` : '';
+function wsQuery(img) {
+  const wsId = (img && img.wsId) || state.wsId;
+  return wsId ? `ws=${encodeURIComponent(wsId)}` : '';
 }
 
 export function thumbURL(img) {
-  const ws = wsQuery();
+  const ws = wsQuery(img);
   return `/api/thumb?name=${encodeURIComponent(img.name)}&v=${img.mtime}${ws ? `&${ws}` : ''}`;
 }
 
 export function imageURL(img) {
-  const ws = wsQuery();
+  const ws = wsQuery(img);
   return `/api/image?name=${encodeURIComponent(img.name)}&v=${img.mtime}${ws ? `&${ws}` : ''}`;
 }
 
 export function downloadURL(img) {
-  const ws = wsQuery();
+  const ws = wsQuery(img);
   return `/download/${encodeURIComponent(img.name)}${ws ? `?${ws}` : ''}`;
 }
 

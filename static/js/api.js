@@ -13,9 +13,9 @@ async function requestJSON(url, options) {
   return data;
 }
 
-function withWs(url) {
-  if (!state.wsId) return url;
-  return `${url}${url.includes('?') ? '&' : '?'}ws=${encodeURIComponent(state.wsId)}`;
+function withWs(url, wsId = state.wsId) {
+  if (!wsId) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}ws=${encodeURIComponent(wsId)}`;
 }
 
 export function fetchImagesData() {
@@ -26,8 +26,8 @@ export function fetchStatus() {
   return requestJSON(withWs('/api/status'), { cache: 'no-store' });
 }
 
-export function fetchMeta(name) {
-  return requestJSON(withWs(`/api/meta?name=${encodeURIComponent(name)}`), { cache: 'no-store' });
+export function fetchMeta(name, wsId) {
+  return requestJSON(withWs(`/api/meta?name=${encodeURIComponent(name)}`, wsId), { cache: 'no-store' });
 }
 
 export function fetchCacheInfo() {
@@ -44,6 +44,50 @@ export function refreshIndex() {
 
 export function fetchWorkspaces() {
   return requestJSON('/api/workspaces', { cache: 'no-store' });
+}
+
+export function fetchAlbums() {
+  return requestJSON('/api/albums', { cache: 'no-store' });
+}
+
+export function reloadAlbums() {
+  return requestJSON('/api/albums/reload', { method: 'POST' });
+}
+
+export function fetchAlbum(id) {
+  return requestJSON(`/api/album?id=${encodeURIComponent(id)}`, { cache: 'no-store' });
+}
+
+function postAlbums(body) {
+  return requestJSON('/api/albums', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+export function createAlbum(name, items = []) {
+  return postAlbums({ action: 'create', name, items });
+}
+
+export function renameAlbum(id, name) {
+  return postAlbums({ action: 'rename', id, name });
+}
+
+export function deleteAlbum(id) {
+  return postAlbums({ action: 'delete', id });
+}
+
+export function addAlbumItems(id, items) {
+  return postAlbums({ action: 'add_items', id, items });
+}
+
+export function removeAlbumItems(id, items) {
+  return postAlbums({ action: 'remove_items', id, items });
+}
+
+export function pruneMissingAlbumItems(id) {
+  return postAlbums({ action: 'prune_missing', id });
 }
 
 function postWorkspaces(body) {
@@ -70,20 +114,34 @@ export function reloadAnnotations() {
   return requestJSON('/api/annotations/reload', { method: 'POST' });
 }
 
-export function revealImage(name) {
-  return requestJSON(withWs('/api/reveal'), {
+export function revealImage(name, wsId) {
+  return requestJSON(withWs('/api/reveal', wsId), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name }),
   });
 }
 
-export function saveAnnotation(name, annotation) {
+export function saveAnnotation(name, annotation, wsId) {
   const payload = { name, ...annotation };
   if (state.annotationsEpoch !== null && state.annotationsEpoch !== undefined) {
     payload.epoch = state.annotationsEpoch;
   }
-  return requestJSON(withWs('/api/annotations'), {
+  return requestJSON(withWs('/api/annotations', wsId), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function saveAnnotationsBatch(items) {
+  const payload = {
+    items: items.map((item) => ({ ...item.annotation, ws: item.ws, name: item.name })),
+  };
+  if (state.annotationsEpoch !== null && state.annotationsEpoch !== undefined) {
+    payload.epoch = state.annotationsEpoch;
+  }
+  return requestJSON('/api/annotations/batch', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
