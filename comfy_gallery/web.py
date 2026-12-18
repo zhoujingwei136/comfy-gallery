@@ -10,7 +10,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from . import albums, annotations, deps, index, paths, png, thumbs, workspace
+from . import albums, annotations, deps, index, paths, png, thumbs, views, workspace
 from .state import LOCK as _lock, STATE
 
 
@@ -99,12 +99,16 @@ class Handler(BaseHTTPRequestHandler):
                 album_id = (query.get("id") or [""])[0].strip()
                 if not album_id:
                     return self._error("缺少相簿 id")
-                return self._album_api(album_id)
+                force = (query.get("refresh") or [""])[0].lower() in ("1", "true", "yes")
+                payload = views.album_payload(album_id, force_scan=force)
+                if payload is None:
+                    return self._error("相簿不存在", 404)
+                return self._json(payload)
             if path == "/api/images":
                 ws_id = self._ws_id(query)
                 if not ws_id:
                     return self._error("工作区不存在", 404)
-                return self._json(self._images_payload(ws_id))
+                return self._json(views.workspace_payload(ws_id))
             if path == "/api/meta":
                 ws_id = self._ws_id(query)
                 if not ws_id:
@@ -165,7 +169,7 @@ class Handler(BaseHTTPRequestHandler):
                 info = albums.reload_albums()
                 return self._json({**albums.list_payload(), **info})
             if path == "/api/albums":
-                return self._albums_api()
+                return self._json(albums.handle_action(self._body_json()))
             if path == "/api/refresh":
                 # 增量扫描：只解析新增或改动过的文件；顺手清理缓存
                 ws_id = self._ws_id(query)
@@ -182,7 +186,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._error("工作区不存在", 404)
                 return self._annotations_api(query, ws_id)
             if path == "/api/annotations/batch":
-                return self._annotations_batch_api()
+                return self._json(annotations.save_batch(self._body_json()))
             if path == "/api/annotations/reload":
                 if not self._client_is_local():
                     return self._error("该操作仅限本机访问", 403)
@@ -198,6 +202,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._error("Not found", 404)
         except albums.AlbumsWriteError as exc:
             return self._error(str(exc), 500)
+        except albums.AlbumError as exc:
+            return self._error(exc.message, exc.status)
+        except annotations.BatchError as exc:
+            payload = {"error": exc.message}
+            if exc.epoch is not None:
+                payload["epoch"] = exc.epoch
+            return self._json(payload, exc.status)
         except Exception as exc:  # pragma: no cover
             return self._error(f"服务器错误：{exc}", 500)
 
@@ -217,264 +228,6 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, data, ctype, {"Cache-Control": "no-cache"})
 
     # -- API -------------------------------------------------------------- #
-    @staticmethod
-    def _decorate_images(ws_id, ws_name, entries, annotation_map):
-        annotation_map = annotation_map or {}
-        images = []
-        for entry in entries:
-            ann = annotation_map.get(entry["name"]) or {}
-            images.append(
-                {
-                    **entry,
-                    "wsId": ws_id,
-                    "wsName": ws_name,
-                    "favorite": bool(ann.get("favorite")),
-                    "rating": int(ann.get("rating") or 0),
-                    "tags": list(ann.get("tags") or []),
-                }
-            )
-        return images
-
-    def _images_payload(self, ws_id):
-        index.scan(ws_id)  # 每次请求都做一次轻量扫描（stat 命中缓存），新图立刻可见
-        thumbs.maybe_auto_cleanup(ws_id)
-        rt = index.runtime(ws_id)
-        root = workspace.ws_root(ws_id)
-        ws_name = workspace.workspace_name(ws_id)
-        with rt["lock"]:
-            images = list(rt["entries"])
-        annotation_map, annotation_epoch = annotations.snapshot_for_root(root)
-        images = self._decorate_images(ws_id, ws_name, images, annotation_map)
-        return {
-            "kind": "workspace",
-            "ws": ws_id,
-            "wsName": ws_name,
-            "root": root,
-            "exists": Path(root).is_dir(),
-            "dir_mtime_ns": str(index.dir_mtime(root)),
-            "images": images,
-            "annotations": annotation_map,
-            "annotations_epoch": annotation_epoch,
-        }
-
-    @staticmethod
-    def _album_summary(album: dict) -> dict:
-        return {
-            "id": album["id"],
-            "name": album["name"],
-            "count": album.get("count", len(album.get("items", []))),
-        }
-
-    def _resolve_album_item_refs(self, raw_items, require_exists=True):
-        if not isinstance(raw_items, list):
-            return None, "items 必须是数组"
-        ws_list = workspace.workspace_list()["workspaces"]
-        ws_roots = {ws["id"]: ws["root"] for ws in ws_list}
-        resolved = []
-        seen = set()
-        for raw in raw_items:
-            if not isinstance(raw, dict):
-                continue
-            ws_id = str(raw.get("ws") or "").strip()
-            name = str(raw.get("name") or "")
-            if not ws_id or not name:
-                return None, "缺少工作区或图片名称"
-            root = ws_roots.get(ws_id)
-            if root is None:
-                return None, "工作区不存在"
-            if require_exists:
-                rt = index.runtime(ws_id)
-                if not rt.get("last_scan"):
-                    index.scan(ws_id)
-                if not index.entry_for(ws_id, name):
-                    return None, f"图片不存在：{name}"
-            key = (root, name)
-            if key in seen:
-                continue
-            seen.add(key)
-            resolved.append({"root": root, "name": name})
-        return resolved, None
-
-    def _album_context(self, album):
-        """读取相簿涉及的已注册工作区及其索引，供详情和失效清理共用。
-
-        同时返回每个工作区最近一次扫描是否成功，清理失效条目时会跳过
-        暂时无法读取的工作区，避免把临时不可用的相簿引用删掉。
-        """
-        ws_list = workspace.workspace_list()["workspaces"]
-        ws_by_root = {ws["root"]: ws for ws in ws_list}
-        involved = {}
-        for item in album["items"]:
-            ws = ws_by_root.get(item["root"])
-            if ws:
-                involved[ws["id"]] = ws
-
-        entries_by_ws = {}
-        scan_ok_by_ws = {}
-        for ws_id in involved:
-            index.scan(ws_id)
-            rt = index.runtime(ws_id)
-            with rt["lock"]:
-                entries_by_ws[ws_id] = dict(rt["by_name"])
-                scan_ok_by_ws[ws_id] = bool(rt.get("scan_ok"))
-        return ws_by_root, involved, entries_by_ws, scan_ok_by_ws
-
-    def _album_api(self, album_id: str):
-        album = albums.get_album(album_id)
-        if not album:
-            return self._error("相簿不存在", 404)
-
-        ws_by_root, involved, entries_by_ws, _scan_ok_by_ws = self._album_context(album)
-
-        annotation_maps, epoch = annotations.snapshot_roots(
-            [ws["root"] for ws in involved.values()]
-        )
-        images = []
-        missing = 0
-        for item in album["items"]:
-            ws = ws_by_root.get(item["root"])
-            if not ws:
-                missing += 1
-                continue
-            entry = entries_by_ws.get(ws["id"], {}).get(item["name"])
-            if not entry:
-                missing += 1
-                continue
-            ann = (annotation_maps.get(ws["root"]) or {}).get(item["name"]) or {}
-            images.append(
-                {
-                    **entry,
-                    "wsId": ws["id"],
-                    "wsName": ws["name"],
-                    "favorite": bool(ann.get("favorite")),
-                    "rating": int(ann.get("rating") or 0),
-                    "tags": list(ann.get("tags") or []),
-                }
-            )
-        return self._json(
-            {
-                "kind": "album",
-                "album": {
-                    "id": album["id"],
-                    "name": album["name"],
-                    "count": len(album["items"]),
-                    "available": len(images),
-                    "missing": missing,
-                },
-                "images": images,
-                "missing": missing,
-                "annotations_epoch": epoch,
-            }
-        )
-
-    def _albums_api(self):
-        body = self._body_json()
-        action = str(body.get("action") or "").strip().lower()
-        if action == "create":
-            items, error = self._resolve_album_item_refs(
-                body.get("items") or [], require_exists=True
-            )
-            if error:
-                return self._error(error)
-            album, error = albums.create_album(str(body.get("name") or ""), items)
-            if error:
-                return self._error(error)
-            return self._json(
-                {**albums.list_payload(), "album": self._album_summary(album)}
-            )
-        if action == "rename":
-            album, error = albums.rename_album(
-                str(body.get("id") or "").strip(), str(body.get("name") or "")
-            )
-            if error:
-                return self._error(error)
-            return self._json(
-                {**albums.list_payload(), "album": self._album_summary(album)}
-            )
-        if action == "delete":
-            album_id = str(body.get("id") or "").strip()
-            _deleted, error = albums.delete_album(album_id)
-            if error:
-                return self._error(error)
-            return self._json({**albums.list_payload(), "removed": album_id})
-        if action == "add_items":
-            album_id = str(body.get("id") or "").strip()
-            raw_items = body.get("items") or []
-            if not isinstance(raw_items, list) or not raw_items:
-                return self._error("请选择图片")
-            items, error = self._resolve_album_item_refs(
-                raw_items, require_exists=True
-            )
-            if error:
-                return self._error(error)
-            album, added, error = albums.add_items(album_id, items)
-            if error:
-                return self._error(error)
-            return self._json(
-                {
-                    **albums.list_payload(),
-                    "album": self._album_summary(album),
-                    "added": added,
-                }
-            )
-        if action == "remove_items":
-            album_id = str(body.get("id") or "").strip()
-            raw_items = body.get("items") or []
-            if not isinstance(raw_items, list):
-                return self._error("items 必须是数组")
-            items, error = self._resolve_album_item_refs(
-                raw_items, require_exists=False
-            )
-            if error:
-                return self._error(error)
-            album, removed, error = albums.remove_items(album_id, items)
-            if error:
-                return self._error(error)
-            return self._json(
-                {
-                    **albums.list_payload(),
-                    "album": self._album_summary(album),
-                    "removed": removed,
-                }
-            )
-        if action == "prune_missing":
-            album_id = str(body.get("id") or "").strip()
-            album = albums.get_album(album_id)
-            if not album:
-                return self._error("相簿不存在", 404)
-            ws_by_root, _involved, entries_by_ws, scan_ok_by_ws = self._album_context(album)
-            missing = []
-            skipped = 0
-            skipped_workspaces = set()
-            for item in album["items"]:
-                ws = ws_by_root.get(item["root"])
-                if not ws:
-                    # 工作区已从注册表删除：这条引用确实已经失效
-                    missing.append({"root": item["root"], "name": item["name"]})
-                    continue
-                if not scan_ok_by_ws.get(ws["id"], False):
-                    # 目录临时不可用（外接盘未挂载、权限变化等）：本轮保留引用
-                    skipped += 1
-                    skipped_workspaces.add(ws["id"])
-                    continue
-                if item["name"] not in entries_by_ws.get(ws["id"], {}):
-                    missing.append({"root": item["root"], "name": item["name"]})
-            removed = 0
-            if missing:
-                album, removed, error = albums.remove_items(album_id, missing)
-                if error:
-                    return self._error(error)
-            return self._json(
-                {
-                    **albums.list_payload(),
-                    "album": self._album_summary(album),
-                    "removed": removed,
-                    "skipped": skipped,
-                    "skipped_workspaces": len(skipped_workspaces),
-                }
-            )
-        return self._error("未知操作")
-
     def _meta_api(self, query, ws_id):
         name = (query.get("name") or [""])[0]
         entry = index.entry_for(ws_id, name)
@@ -505,7 +258,7 @@ class Handler(BaseHTTPRequestHandler):
             width = int((query.get("w") or [paths.THUMB_WIDTH_DEFAULT])[0])
         except ValueError:
             width = paths.THUMB_WIDTH_DEFAULT
-        width = max(120, min(width, 1280))
+        width = max(paths.THUMB_WIDTH_MIN, min(width, paths.THUMB_WIDTH_MAX))
         src = Path(root) / name
         if not src.is_file():
             return self._error("Not found", 404)
@@ -642,68 +395,6 @@ class Handler(BaseHTTPRequestHandler):
                 409,
             )
         return self._json({"ok": True, "name": name, "annotation": annotation})
-
-    def _annotations_batch_api(self):
-        body = self._body_json()
-        raw_items = body.get("items")
-        if not isinstance(raw_items, list) or not raw_items:
-            return self._error("缺少标注条目")
-        if len(raw_items) > 10000:
-            return self._error("一次最多保存 10000 条标注")
-
-        ws_roots = {
-            ws["id"]: ws["root"]
-            for ws in workspace.workspace_list()["workspaces"]
-        }
-        runtimes = {}
-        entries = []
-        for raw in raw_items:
-            if not isinstance(raw, dict):
-                return self._error("标注条目格式错误")
-            ws_id = str(raw.get("ws") or "").strip()
-            name = str(raw.get("name") or "")
-            if not ws_id or not name:
-                return self._error("缺少工作区或图片名称")
-            root = ws_roots.get(ws_id)
-            if root is None:
-                return self._error("工作区不存在")
-            rt = runtimes.get(ws_id)
-            if rt is None:
-                rt = index.runtime(ws_id)
-                runtimes[ws_id] = rt
-            if not rt.get("last_scan"):
-                index.scan(ws_id)
-            with rt["lock"]:
-                exists = name in rt["by_name"]
-            if not exists:
-                return self._error(f"未找到该图片：{name}", 404)
-            entries.append((root, name, raw))
-
-        try:
-            result = annotations.set_annotations_batch(
-                entries, expected_epoch=body.get("epoch")
-            )
-        except annotations.AnnotationsReloaded:
-            return self._json(
-                {
-                    "error": "标注已被重新加载，请刷新后重试",
-                    "epoch": annotations.current_epoch(),
-                },
-                409,
-            )
-        return self._json(
-            {
-                "ok": True,
-                "annotations": [
-                    {
-                        "ws": str(raw.get("ws") or "").strip(),
-                        "name": str(raw.get("name") or ""),
-                        "annotation": annotation,
-                    }
-                    for raw, annotation in zip(raw_items, result)
-                ],
-            }
-        )
 
     def _reveal_api(self, ws_id, body):
         name = body.get("name")

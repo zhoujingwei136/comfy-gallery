@@ -54,8 +54,9 @@ export function reloadAlbums() {
   return requestJSON('/api/albums/reload', { method: 'POST' });
 }
 
-export function fetchAlbum(id) {
-  return requestJSON(`/api/album?id=${encodeURIComponent(id)}`, { cache: 'no-store' });
+export function fetchAlbum(id, refresh = false) {
+  const suffix = refresh ? '&refresh=1' : '';
+  return requestJSON(`/api/album?id=${encodeURIComponent(id)}${suffix}`, { cache: 'no-store' });
 }
 
 function postAlbums(body) {

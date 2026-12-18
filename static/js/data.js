@@ -88,7 +88,7 @@ export function initData() {
 
 let loadSeq = 0;
 
-export async function loadImages({ silent = false } = {}) {
+export async function loadImages({ silent = false, refresh = false } = {}) {
   const seq = ++loadSeq;
   const albumId = state.albumId;
   const wsId = state.wsId;
@@ -96,7 +96,7 @@ export async function loadImages({ silent = false } = {}) {
   const currentViewKey = () => (state.albumId ? `album:${state.albumId}` : `ws:${state.wsId}`);
   if (!silent) countEl.textContent = '加载中…';
   try {
-    const data = albumId ? await fetchAlbum(albumId) : await fetchImagesData();
+    const data = albumId ? await fetchAlbum(albumId, refresh) : await fetchImagesData();
     if (seq !== loadSeq || viewKey !== currentViewKey()) return { ok: false, stale: true };
     emit('new:clear');
     applyImagesData(data);

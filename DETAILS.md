@@ -55,6 +55,9 @@
   至少保留一个工作区。
 - 旧版只有 `{"root": "..."}` 的 `config.json` 会在启动时自动迁移为单个工作区，
   并复用旧的 `.cache/index.json` 和旧命名缩略图。
+- 目录路径统一通过 `util.abs_root()` 规范化（展开 `~`、转绝对路径并 `realpath` 解析符号链接），
+  注册去重时使用 `util.root_key()`（`os.path.normcase`）比较；已有 `config.json`、
+  `annotations.json`、`albums.json` 中的旧路径写法会在读取时自动规范化并在后续落盘时写回。
 - 顶栏右侧视图按钮控制左侧「工作区与相簿」视图栏；桌面端展开状态保存在 `localStorage`
   的 `cg.sidebar`，手机端以抽屉形式显示并带遮罩。
 - 工作区切换时前端会取消对比选择、退出多选、关闭查看器、重置筛选，并通过请求序号与
@@ -70,6 +73,9 @@
   保留并显示为不可用，重新添加同一目录的工作区后会自动恢复。
 - 相簿详情接口会读取涉及的工作区索引和标注，返回可用图片及 `missing` 数量；已删除工作区
   或已移动文件都会计入不可用。
+- 普通相簿详情请求复用 5 秒内扫描过的索引（`index.ensure_fresh`），避免每次打开/刷新都
+  对所有涉及工作区做全目录 `os.walk`；点刷新按钮时前端会带 `refresh=1` 强制重新扫描，
+  清理失效条目（`prune_missing`）也会强制扫描以确认文件真实状态。
 - 侧边栏支持新建、重命名、删除相簿；删除相簿只删除 `albums.json` 中的记录，不删除原图、
   收藏、评分或标签。相簿视图的卡片覆盖层显示「工作区名 · 文件名」。
 - 相簿视图支持 `album` URL 参数，刷新或分享链接可恢复当前相簿；打开当前相簿时，顶部会
@@ -77,6 +83,8 @@
 - 清理失效条目（`prune_missing`）会跳过最近一次扫描失败的工作区（目录临时不可读、
   外接盘未挂载等）以保留其引用，只删除工作区已删除或文件确实不存在的条目，并返回
   `skipped` / `skipped_workspaces` 供提示。
+- 相簿的引用解析、跨工作区上下文、失效清理和动作分发集中在 `albums.py` 服务层函数中，
+  `web.Handler` 只负责路由和参数转换。
 - 所有相簿写操作在锁内先深拷贝旧数据，写盘成功后才提交；写入失败（权限、磁盘空间等）
   会回滚内存缓存并返回 500 错误。前端对相簿读写操作使用串行队列，避免与列表刷新竞态。
 - 相簿列表在窗口重新获得焦点、页面重新可见时刷新，并有 5 秒最小刷新间隔；手动修改或
@@ -100,6 +108,8 @@
   再原子写入整批修改，任意一条失败则整批不写入。若 epoch 过期返回 409，前端提示并刷新；
   网络或服务端失败时前端按保存前快照统一回滚，并发出 `annotations:batch-reverted` 事件。
 - 切换视图或重新加载图片数据时，会清空尚未发送的待保存集合，避免旧对象覆盖新数据。
+- 批量请求的校验、工作区存在性检查和响应组装由 `annotations.save_batch()` 完成，
+  校验失败或版本冲突通过 `BatchError` 抛出，由 `web.py` 转成对应 HTTP 状态码。
 
 ### ⭐ 收藏、评分与标签
 
@@ -260,6 +270,8 @@ comfy-gallery/
 - 写入使用带 pid 和线程标识的临时文件原子替换；读取配置不会重写文件。
 - 工作区 id 由 `valid_ws_id()` 限制为字母、数字、`_`、`-`，最长 64 字符；
   配置中格式非法的 id 会被替换为合法新 id，避免索引路径越界。
+- 读取配置时会把目录路径规范化为真实绝对路径；若需要修正路径、替换非法 id 或合并重复路径，
+  会立即写回一次规范化后的 `config.json`。
 
 ### `annotations.json`
 
@@ -268,6 +280,9 @@ comfy-gallery/
 - 服务端内存缓存与延迟落盘，连续修改合并写入；`reload_annotations()` 从磁盘重新加载并递增 `epoch`。
 - 单条与批量接口都校验图片是否存在以及写入 epoch 是否过期。
 - 批量接口 `/api/annotations/batch` 在同一个锁内校验 epoch 并原子写入多条标注；一条失败整批不写入。
+- 读取文件时会把 `roots` 的路径 key 规范化为真实绝对路径并合并重复项；发生迁移时会标记 dirty，
+  在下一次延迟落盘或退出时写回规范化文件。
+- 落盘失败会记录错误日志（连续失败只记录一次，成功后恢复），内存中的 dirty 状态保留以便重试。
 
 ### `albums.json`
 
@@ -276,6 +291,8 @@ comfy-gallery/
   重新添加同一目录或恢复文件后可重新显示。
 - 服务端在内存中缓存相簿列表（`_albums_cache`），每次修改先深拷贝旧数据，写盘成功才算提交；
   写盘失败回滚缓存并返回错误。
+- 读取时同样会把条目的 `root` 规范化为真实绝对路径，并在后续落盘时写回；迁移产生的 dirty
+  状态由后台线程调用 `flush_albums()` 落盘。
 - 支持 `reload_albums()` 从磁盘重新读取；设置里「重新加载相簿」仅本机可见。
 
 ### `.cache/index/<工作区id>.json`
@@ -284,12 +301,17 @@ comfy-gallery/
 - 扫描时只读取 stat，未变化的文件直接复用缓存；只保留当前工作区目录下的缓存条目。
 - 索引改动标记为 dirty，由后台线程最多每 30 秒落盘一次，退出时保存。
 - 每个工作区有独立读写锁和扫描锁：扫描 A 工作区不会阻塞 B 工作区请求；同一工作区的扫描串行执行。
+- `index.ensure_fresh(ws_id, max_age=5)` 在短时间内复用最近一次扫描结果；显式刷新接口
+  `/api/refresh` 和需要确认磁盘状态的清理逻辑仍直接调用 `scan()`。扫描与新鲜度检查在
+  同一工作区的 `scan_lock` 内完成，避免并发重复扫描。
 
 ### `.cache/thumbs/`
 
 - 缩略图文件名格式为 `<根目录标签>-<摘要>.webp`，根目录标签是根路径的 SHA-1 前 12 位，
-  避免不同工作区互相干扰。
+  避免不同工作区互相干扰；非默认宽度（如 `/api/thumb?w=400`）使用
+  `<根目录标签>-<摘要>-w<宽度>.webp`，默认宽度沿用旧格式以复用已有缓存。
 - 清理孤儿缩略图只处理扫描成功的当前工作区（或指定的全部工作区），删除不对应现存图片的缓存文件；
+  会按文件名中的宽度后缀校验对应宽度的缩略图，所有合法宽度（120–1280）都会被保留；
   目录暂时不可读或遍历失败时保守跳过。
 - 缓存超过 500 MB 时，按最久未访问（atime/mtime 较大者保留）在所有工作区之间删到约 400 MB 目标值。
 - 触发检查的时机包括启动、请求图片列表、手动刷新、生成 40 张缩略图等；实际自动清理
@@ -317,11 +339,12 @@ comfy-gallery/
 | 模块 | 作用 |
 | --- | --- |
 | `cli.py` | 命令行参数解析、启动、信号处理、后台落盘线程 |
-| `web.py` | HTTP 路由、参数转换、静态文件和文件响应 |
+| `web.py` | HTTP 路由、参数转换、静态文件和文件响应（业务委托给模块） |
+| `views.py` | 工作区/相簿统一视图负载装饰与组装 |
 | `workspace.py` | 工作区注册表与 `config.json` 读写 |
-| `albums.py` | 相簿注册表、跨工作区条目与 `albums.json` 读写 |
+| `albums.py` | 相簿存储、引用解析、跨工作区上下文、失效清理与动作分发 |
 | `index.py` | 目录扫描、增量元数据索引与工作区运行时状态 |
-| `annotations.py` | 收藏/评分/标签内存缓存、延迟写盘与版本号 |
+| `annotations.py` | 收藏/评分/标签内存缓存、延迟写盘、版本号与批量保存服务 |
 | `thumbs.py` | 缩略图生成与缓存清理 |
 | `png.py` | PNG 文本块读取 |
 | `comfy_meta.py` | ComfyUI prompt 图参数提取 |
@@ -341,7 +364,11 @@ comfy-gallery/
 - 每个工作区运行时拥有独立的 `lock`（保护 entries/by_name/cache 等数据）和 `scan_lock`
   （同一工作区的扫描串行执行），扫描构建期间不持有全局锁，避免跨工作区阻塞。
 - 缩略图生成使用最多 4 并发的信号量（`BoundedSemaphore(4)`），清理缓存使用独立互斥锁。
-- 标注读写使用独立锁，写盘使用单独 flush 锁；后台线程每秒尝试刷新标注，每 30 秒刷新索引。
+- 标注读写使用独立锁，写盘使用单独 flush 锁；后台线程每秒尝试刷新标注和相簿迁移缓存，
+  每 30 秒刷新索引。
+- 工作区视图和相簿视图共用 `views.decorate_image()` / `views.decorate_images()` 组装图片字段；
+  workspace/album 负载对齐 `kind / ws / wsName / root / exists / dir_mtime_ns / images /
+  annotations_epoch` 公共字段，不再重复返回完整的 `annotations` 映射（标注已展开到每条图片上）。
 - `SIGTERM`（`stop.command` 使用）会被转换为 `KeyboardInterrupt`，确保进入 `finally` 完成落盘。
 
 ### 🌐 API 概览
@@ -351,16 +378,16 @@ comfy-gallery/
 | GET | `/api/workspaces` | 工作区列表与当前客户端是否本机 |
 | POST | `/api/workspaces` | 添加 / 重命名 / 删除工作区（仅本机） |
 | GET | `/api/albums` | 相簿列表（id、名称、数量） |
-| GET | `/api/album?id=` | 相簿详情：可用图片、缺失数量与标注 epoch |
+| GET | `/api/album?id=[&refresh=1]` | 相簿详情：可用图片、缺失数量与标注 epoch；`refresh=1` 强制重新扫描 |
 | POST | `/api/albums` | 相簿操作：create / rename / delete / add_items / remove_items / prune_missing |
 | POST | `/api/albums/reload` | 从磁盘重新加载相簿（仅本机） |
-| GET | `/api/images?ws=` | 当前工作区图片条目、标注与 epoch |
+| GET | `/api/images?ws=` | 当前工作区图片条目（已含 favorite/rating/tags/wsId/wsName）与 epoch |
 | GET | `/api/meta?name=&ws=` | 原始 `prompt` / `workflow` JSON |
 | GET | `/api/thumb?name=&ws=&w=` | WebP 缩略图（或原图降级） |
 | GET | `/api/image?name=&ws=` | 原图 |
 | GET | `/download/<name>?ws=` | 下载原图（attachment） |
 | GET | `/api/status?ws=` | 当前工作区状态与目录 mtime |
-| POST | `/api/refresh?ws=` | 增量扫描当前工作区 |
+| POST | `/api/refresh?ws=` | 强制增量扫描当前工作区 |
 | GET | `/api/cache` | 缓存占用信息 |
 | POST | `/api/cache/clean` | 立即清理缓存 |
 | POST | `/api/annotations?ws=` | 保存单张图片标注 |
@@ -378,6 +405,9 @@ comfy-gallery/
 ### 模块与事件总线
 
 - `state.js`：全局状态、常量、偏好保存、`promptKey` / `hashString` 与轻量事件总线 `on` / `emit`。
+- `api.js` 的 `fetchAlbum(id, refresh)` 支持刷新参数；`data.js` 的 `loadImages({ refresh })`
+  在刷新按钮时强制重新拉取相簿；`main.js` 对每个同步初始化模块使用 `safeInit` 包裹，
+  单个模块异常不会阻断其他模块，工作区和相簿初始化使用 `Promise.allSettled` 隔离错误。
 - 业务模块通过 `state`、`dom`、`api`、`url`、`dropdown` 等基础能力协作，跨模块动作统一走事件：
   - `viewer:open` / `viewer:open-name` / `viewer:open-fullscreen`：打开查看器；
   - `cluster:open`：切换提示词聚类视图；
@@ -444,16 +474,21 @@ python3 -m unittest discover -s tests -v   # 服务端 API / 工作区 / 缓存�
 npm test                                   # 前端纯逻辑测试（需要 Node.js，仅测试时使用）
 ```
 
-- 后端测试位于 `tests/test_server.py`，使用临时目录和本地随机端口，不接触真实图片目录和用户数据。
-  覆盖旧配置迁移、工作区增删改、标注隔离与重载、跨工作区相簿 CRUD、工作区删除后相簿恢复、
+- 后端测试位于 `tests/test_server.py`（16 个集成/服务测试）和 `tests/test_meta.py`（7 个核心解析测试）。
+  `test_server.py` 使用临时目录和本地随机端口，不接触真实图片目录和用户数据，覆盖旧配置迁移、
+  工作区增删改、路径规范化与旧数据迁移、标注隔离与重载、跨工作区相簿 CRUD、工作区删除后相簿恢复、
   失效条目清理与临时不可用工作区跳过、相簿写盘失败回滚与重载、跨工作区批量标注原子写入、
-  批量/并发锁范围、缩略图清理安全性。
+  扫描新鲜度、负载结构、批量/并发锁范围、多宽度缩略图清理安全性。
+  `test_meta.py` 覆盖 PNG `tEXt` / `zTXt` / `iTXt` 文本块读取与 ComfyUI KSampler、
+  SamplerCustom/sigmas 链、LoRA、SeedNode、ConditioningCombine 和无采样器兜底参数提取。
 - 前端测试位于 `tests/frontend/`，使用 `node --test`，通过轻量 DOM/存储桩测试纯逻辑模块：
   搜索语法、相似度、URL 状态、API 错误状态、图片跨工作区标识、批量标注合并与回滚、
   工作区重命名刷新等。
 - `tests/frontend/setup.js` 提供 `localStorage` 模拟；运行前端测试需要 Node.js。
 - 修改后端后建议执行 `python3 -m py_compile server.py comfy_gallery/*.py`，
   修改前端后可用 `node --check <文件>` 检查语法。
+- 仓库包含最小 GitHub Actions 工作流 `.github/workflows/tests.yml`，自动运行 Python/Node
+  测试与语法检查。
 
 ## 📁 文件结构
 
@@ -463,6 +498,7 @@ comfy-gallery/
 ├── comfy_gallery/         # 后端 Python 包
 │   ├── cli.py             # 参数解析、启动、信号与后台落盘线程
 │   ├── web.py             # HTTP 路由与请求处理
+│   ├── views.py           # 工作区/相簿视图负载组装
 │   ├── workspace.py       # 工作区注册表与 config.json
 │   ├── albums.py          # 相簿注册表与 albums.json
 │   ├── index.py           # 扫描、索引与工作区运行时状态
@@ -481,7 +517,8 @@ comfy-gallery/
 ├── config.json            # 运行后生成
 ├── annotations.json       # 收藏 / 评分 / 标签，运行后生成
 ├── albums.json            # 相簿，运行后生成
-├── tests/                 # 自动化测试
+├── .github/workflows/     # GitHub Actions 测试流程
+├── tests/                 # 自动化测试（test_server.py / test_meta.py / frontend）
 ├── static/
 │   ├── index.html
 │   ├── style.css

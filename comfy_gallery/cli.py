@@ -11,7 +11,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 
-from . import annotations, deps, index, paths, thumbs, util, web, workspace
+from . import albums, annotations, deps, index, paths, thumbs, util, web, workspace
 from .state import LOCK as _lock, STATE
 
 
@@ -44,6 +44,10 @@ def _cache_flusher() -> None:
         time.sleep(paths.ANNOTATIONS_FLUSH_INTERVAL)
         try:
             annotations.flush_annotations()
+        except Exception:
+            pass
+        try:
+            albums.flush_albums()
         except Exception:
             pass
         now = time.time()
@@ -139,6 +143,7 @@ def main():
         print("\n已停止。")
     finally:
         annotations.flush_annotations()
+        albums.flush_albums()
         index.flush_index_caches()
         httpd.server_close()
 

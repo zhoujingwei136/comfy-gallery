@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -28,6 +29,7 @@ from comfy_gallery import (  # noqa: E402
     paths,
     state,
     thumbs,
+    util,
     web,
     workspace,
 )
@@ -48,6 +50,8 @@ class WorkspaceServerTests(unittest.TestCase):
         self.img_b.mkdir()
         (self.img_a / "a1.png").write_bytes(PNG_2X2)
         (self.img_b / "b1.png").write_bytes(PNG_2X2)
+        self.root_a = util.abs_root(str(self.img_a))
+        self.root_b = util.abs_root(str(self.img_b))
 
         self._saved_paths = {
             name: getattr(paths, name)
@@ -88,10 +92,11 @@ class WorkspaceServerTests(unittest.TestCase):
         )
         self._saved_albums = {
             "loaded": albums._albums_cache["loaded"],
+            "dirty": albums._albums_cache.get("dirty", False),
             "data": albums._albums_cache["data"],
         }
         albums._albums_cache.update(
-            {"loaded": False, "data": {"version": 1, "albums": []}}
+            {"loaded": False, "dirty": False, "data": {"version": 1, "albums": []}}
         )
         state.STATE.update(
             {
@@ -115,6 +120,7 @@ class WorkspaceServerTests(unittest.TestCase):
         self.httpd.server_close()
         self.thread.join(timeout=5)
         annotations.flush_annotations()
+        albums.flush_albums()
         index.flush_index_caches()
         for name, value in self._saved_paths.items():
             setattr(paths, name, value)
@@ -165,13 +171,22 @@ class WorkspaceServerTests(unittest.TestCase):
         self.assertEqual(status, 200, payload)
         return payload
 
+    def image_entry(self, ws_id, name):
+        data = self.images(ws_id)
+        return next(img for img in data["images"] if img["name"] == name)
+
+    def force_refresh(self, ws_id):
+        status, payload = self.request(f"/api/refresh?ws={ws_id}", "POST")
+        self.assertEqual(status, 200, payload)
+        return payload
+
     # -- 测试 ------------------------------------------------------------- #
     def test_legacy_config_migrates_and_reads_do_not_rewrite_config(self):
         payload = self.workspaces()
         self.assertTrue(payload["is_local"])
         self.assertEqual(len(payload["workspaces"]), 1)
         ws_id = payload["workspaces"][0]["id"]
-        self.assertEqual(payload["workspaces"][0]["root"], str(self.img_a))
+        self.assertEqual(payload["workspaces"][0]["root"], self.root_a)
 
         cfg = json.loads(paths.CONFIG_PATH.read_text("utf-8"))
         self.assertEqual(cfg["version"], 2)
@@ -217,7 +232,7 @@ class WorkspaceServerTests(unittest.TestCase):
         self.assertEqual(status, 200, saved)
         annotations.flush_annotations()
         ann_file = json.loads(paths.ANNOTATIONS_PATH.read_text("utf-8"))
-        self.assertEqual(ann_file["roots"][str(self.img_a)]["a1.png"]["rating"], 5)
+        self.assertEqual(ann_file["roots"][self.root_a]["a1.png"]["rating"], 5)
 
         before_ann = paths.ANNOTATIONS_PATH.read_bytes()
         ann_mtime = paths.ANNOTATIONS_PATH.stat().st_mtime_ns
@@ -227,8 +242,9 @@ class WorkspaceServerTests(unittest.TestCase):
         self.assertEqual(paths.ANNOTATIONS_PATH.read_bytes(), before_ann)
         self.assertEqual(paths.ANNOTATIONS_PATH.stat().st_mtime_ns, ann_mtime)
 
-        self.assertEqual(self.images(ws_a)["annotations"]["a1.png"]["rating"], 5)
-        self.assertEqual(self.images(ws_b)["annotations"], {})
+        self.assertEqual(self.image_entry(ws_a, "a1.png")["rating"], 5)
+        self.assertEqual(self.image_entry(ws_b, "b1.png")["favorite"], False)
+        self.assertNotIn("annotations", self.images(ws_a))
 
         status, removed = self.request(
             "/api/workspaces", "POST", {"action": "remove", "id": ws_b}
@@ -256,7 +272,7 @@ class WorkspaceServerTests(unittest.TestCase):
         )
         self.assertEqual(status, 200, saved)
         annotations.flush_annotations()
-        self.assertEqual(self.images(ws_a)["annotations"]["a1.png"]["rating"], 5)
+        self.assertEqual(self.image_entry(ws_a, "a1.png")["rating"], 5)
 
         # 模拟用户在服务运行期间手动恢复/编辑 annotations.json
         paths.ANNOTATIONS_PATH.write_text(
@@ -278,7 +294,7 @@ class WorkspaceServerTests(unittest.TestCase):
             "utf-8",
         )
         # 重新加载前仍使用内存缓存
-        self.assertEqual(self.images(ws_a)["annotations"]["a1.png"]["rating"], 5)
+        self.assertEqual(self.image_entry(ws_a, "a1.png")["rating"], 5)
 
         status, reloaded = self.request("/api/annotations/reload", "POST")
         self.assertEqual(status, 200, reloaded)
@@ -286,8 +302,9 @@ class WorkspaceServerTests(unittest.TestCase):
         epoch1 = reloaded["epoch"]
         self.assertEqual(epoch1, epoch0 + 1)
         data = self.images(ws_a)
-        self.assertEqual(data["annotations"]["a1.png"]["rating"], 2)
-        self.assertEqual(data["annotations"]["a1.png"]["tags"], ["disk"])
+        entry = next(img for img in data["images"] if img["name"] == "a1.png")
+        self.assertEqual(entry["rating"], 2)
+        self.assertEqual(entry["tags"], ["disk"])
         self.assertEqual(data["annotations_epoch"], epoch1)
 
         # 旧标签页携带重新加载前的 epoch 保存时应被拒绝
@@ -343,28 +360,36 @@ class WorkspaceServerTests(unittest.TestCase):
         self.images(ws_a)
         self.images(ws_b)
 
-        for ws_id, name in ((ws_a, "a1.png"), (ws_b, "b1.png")):
+        urls = [
+            (f"/api/thumb?name=a1.png&ws={ws_a}", "a1.png"),
+            (f"/api/thumb?name=a1.png&ws={ws_a}&w=400", "a1.png"),
+            (f"/api/thumb?name=b1.png&ws={ws_b}", "b1.png"),
+        ]
+        for url, _name in urls:
             with urllib.request.urlopen(
-                f"http://127.0.0.1:{self.port}/api/thumb?name={name}&ws={ws_id}",
+                f"http://127.0.0.1:{self.port}{url}",
                 timeout=10,
             ) as res:
                 self.assertTrue(res.read().startswith(b"RIFF"))
 
         thumb_files = sorted((paths.THUMB_DIR).glob("*.webp"))
-        self.assertEqual(len(thumb_files), 2)
+        self.assertEqual(len(thumb_files), 3)
+        self.assertTrue(any("-w400.webp" in p.name for p in thumb_files))
+
+        # 清理当前工作区时，默认宽度和自定义宽度缩略图都应保留
         thumbs.cleanup_thumbs(ws_a)
-        self.assertEqual(len(list(paths.THUMB_DIR.glob("*.webp"))), 2)
+        self.assertEqual(len(list(paths.THUMB_DIR.glob("*.webp"))), 3)
 
         status, removed = self.request(
             "/api/workspaces", "POST", {"action": "remove", "id": ws_b}
         )
         self.assertEqual(status, 200, removed)
         thumbs.cleanup_thumbs()
-        self.assertEqual(len(list(paths.THUMB_DIR.glob("*.webp"))), 1)
+        self.assertEqual(len(list(paths.THUMB_DIR.glob("*.webp"))), 2)
 
-        # 目录被清空但扫描成功时，也应清理该工作区的缩略图
+        # 目录被清空但扫描成功时，也应清理该工作区的全部宽度缩略图
         (self.img_a / "a1.png").unlink()
-        self.images(ws_a)
+        self.force_refresh(ws_a)
         thumbs.cleanup_thumbs(ws_a)
         self.assertEqual(list(paths.THUMB_DIR.glob("*.webp")), [])
 
@@ -396,6 +421,9 @@ class WorkspaceServerTests(unittest.TestCase):
         status, detail = self.request(f"/api/album?id={album_id}")
         self.assertEqual(status, 200, detail)
         self.assertEqual(detail["kind"], "album")
+        for key in ("kind", "ws", "wsName", "root", "exists", "images", "annotations_epoch"):
+            self.assertIn(key, detail)
+        self.assertNotIn("annotations", detail)
         self.assertEqual(len(detail["images"]), 2)
         self.assertEqual({img["wsId"] for img in detail["images"]}, {ws_a, ws_b})
 
@@ -432,7 +460,7 @@ class WorkspaceServerTests(unittest.TestCase):
         self.assertEqual(renamed["album"]["name"], "我的精选")
 
         (self.img_b / "b1.png").unlink()
-        detail = self.request(f"/api/album?id={album_id}")[1]
+        detail = self.request(f"/api/album?id={album_id}&refresh=1")[1]
         self.assertEqual(len(detail["images"]), 1)
         self.assertEqual(detail["missing"], 1)
 
@@ -538,8 +566,8 @@ class WorkspaceServerTests(unittest.TestCase):
         self.assertEqual(len(saved["annotations"]), 2)
         self.assertEqual(saved["annotations"][0]["annotation"]["rating"], 4)
         self.assertEqual(saved["annotations"][1]["annotation"]["rating"], 2)
-        self.assertEqual(self.images(ws_a)["annotations"]["a1.png"]["rating"], 4)
-        self.assertEqual(self.images(ws_b)["annotations"]["a1.png"]["rating"], 2)
+        self.assertEqual(self.image_entry(ws_a, "a1.png")["rating"], 4)
+        self.assertEqual(self.image_entry(ws_b, "a1.png")["rating"], 2)
 
         # 重新加载标注后，旧 epoch 的整批请求必须整体拒绝
         annotations.flush_annotations()
@@ -553,7 +581,7 @@ class WorkspaceServerTests(unittest.TestCase):
             },
         )
         self.assertEqual(status, 409, err)
-        self.assertEqual(self.images(ws_a)["annotations"]["a1.png"]["rating"], 4)
+        self.assertEqual(self.image_entry(ws_a, "a1.png")["rating"], 4)
 
         # 只要有一条图片不存在，整批都不能写入
         status, err = self.request(
@@ -567,7 +595,7 @@ class WorkspaceServerTests(unittest.TestCase):
             },
         )
         self.assertEqual(status, 404, err)
-        self.assertEqual(self.images(ws_a)["annotations"]["a1.png"]["rating"], 4)
+        self.assertEqual(self.image_entry(ws_a, "a1.png")["rating"], 4)
 
     def test_album_prune_missing_removes_deleted_workspace_items(self):
         ws_a = self.workspaces()["workspaces"][0]["id"]
@@ -658,7 +686,7 @@ class WorkspaceServerTests(unittest.TestCase):
 
         # 目录恢复后，A 的相簿引用仍然存在
         moved.rename(self.img_a)
-        detail = self.request(f"/api/album?id={album_id}")[1]
+        detail = self.request(f"/api/album?id={album_id}&refresh=1")[1]
         self.assertEqual(detail["missing"], 0)
         self.assertEqual(len(detail["images"]), 1)
         self.assertEqual(detail["images"][0]["name"], "a1.png")
@@ -735,6 +763,173 @@ class WorkspaceServerTests(unittest.TestCase):
         detail = self.request("/api/album?id=al_from_disk")[1]
         self.assertEqual(len(detail["images"]), 1)
 
+
+    def test_scan_freshness_and_workspace_payload_shape(self):
+        ws_a = self.workspaces()["workspaces"][0]["id"]
+        data = self.images(ws_a)
+        for key in (
+            "kind",
+            "ws",
+            "wsName",
+            "root",
+            "exists",
+            "dir_mtime_ns",
+            "images",
+            "annotations_epoch",
+        ):
+            self.assertIn(key, data)
+        self.assertNotIn("annotations", data)
+        image = data["images"][0]
+        for key in ("wsId", "wsName", "favorite", "rating", "tags"):
+            self.assertIn(key, image)
+
+        rt = index.runtime(ws_a)
+        with rt["lock"]:
+            rt["last_scan"] = time.time()
+        (self.img_a / "late.png").write_bytes(PNG_2X2)
+        # 短时间内的重复请求复用最近一次扫描结果，不立即 os.walk
+        names = [img["name"] for img in self.images(ws_a)["images"]]
+        self.assertNotIn("late.png", names)
+        self.assertTrue(index.ensure_fresh(ws_a, max_age=60).get("skipped"))
+
+        # 显式刷新会强制扫描
+        self.force_refresh(ws_a)
+        names = [img["name"] for img in self.images(ws_a)["images"]]
+        self.assertIn("late.png", names)
+
+    def test_root_normalization_migrates_config_annotations_and_albums(self):
+        raw = str(self.img_a) + "/."
+        self.assertNotEqual(util.abs_root(raw), raw)
+
+        paths.CONFIG_PATH.write_text(
+            json.dumps({"root": raw}, ensure_ascii=False), "utf-8"
+        )
+        annotations._annotations_cache.update(
+            {
+                "loaded": False,
+                "data": {"version": 1, "roots": {}},
+                "dirty": False,
+                "epoch": 0,
+            }
+        )
+        albums._albums_cache.update(
+            {"loaded": False, "dirty": False, "data": {"version": 1, "albums": []}}
+        )
+        paths.ANNOTATIONS_PATH.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "roots": {
+                        raw: {
+                            "a1.png": {
+                                "favorite": True,
+                                "rating": 3,
+                                "tags": [],
+                            }
+                        }
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            "utf-8",
+        )
+        paths.ALBUMS_PATH.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "albums": [
+                        {
+                            "id": "al_legacy",
+                            "name": "旧路径",
+                            "items": [{"root": raw, "name": "a1.png"}],
+                        }
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            "utf-8",
+        )
+
+        workspace.load_config()
+        payload = self.workspaces()
+        self.assertEqual(payload["workspaces"][0]["root"], self.root_a)
+        ws_id = payload["workspaces"][0]["id"]
+
+        annotations.reload_annotations()
+        self.assertEqual(self.image_entry(ws_id, "a1.png")["rating"], 3)
+
+        albums.reload_albums()
+        status, detail = self.request("/api/album?id=al_legacy")
+        self.assertEqual(status, 200, detail)
+        self.assertEqual(detail["missing"], 0)
+        self.assertEqual(detail["images"][0]["name"], "a1.png")
+
+        annotations.flush_annotations()
+        ann_file = json.loads(paths.ANNOTATIONS_PATH.read_text("utf-8"))
+        self.assertIn(self.root_a, ann_file["roots"])
+        self.assertNotIn(raw, ann_file["roots"])
+        albums.flush_albums()
+        album_file = json.loads(paths.ALBUMS_PATH.read_text("utf-8"))
+        self.assertEqual(album_file["albums"][0]["items"][0]["root"], self.root_a)
+
+        # 通过符号链接指向同一目录时，不应重复注册工作区
+        link = self.base / "linkA"
+        try:
+            os.symlink(self.img_a, link)
+        except OSError:
+            return
+        status, err = self.request(
+            "/api/workspaces", "POST", {"action": "add", "root": str(link)}
+        )
+        self.assertEqual(status, 400, err)
+        self.assertIn("已是工作区", err["error"])
+
+    def test_album_service_helpers(self):
+        ws_a = self.workspaces()["workspaces"][0]["id"]
+        ws_b = self.add_img_b()
+        self.images(ws_a)
+        self.images(ws_b)
+
+        resolved, error = albums.resolve_item_refs(
+            [
+                {"ws": ws_a, "name": "a1.png"},
+                {"ws": ws_b, "name": "b1.png"},
+                {"ws": ws_a, "name": "a1.png"},
+            ]
+        )
+        self.assertIsNone(error)
+        self.assertEqual(len(resolved), 2)
+        self.assertEqual({item["root"] for item in resolved}, {self.root_a, self.root_b})
+
+        _items, error = albums.resolve_item_refs([{"ws": ws_a, "name": "missing.png"}])
+        self.assertIn("图片不存在", error)
+
+        album, error = albums.create_album("直接服务", resolved)
+        self.assertIsNone(error)
+        workspace.remove_workspace(ws_b)
+        pruned = albums.prune_missing(album["id"])
+        self.assertEqual(pruned["removed"], 1)
+        self.assertEqual(pruned["album"]["count"], 1)
+
+    def test_annotations_flush_failure_logs_and_keeps_dirty(self):
+        ws_a = self.workspaces()["workspaces"][0]["id"]
+        self.images(ws_a)
+        status, saved = self.request(
+            f"/api/annotations?ws={ws_a}",
+            "POST",
+            {"name": "a1.png", "rating": 5},
+        )
+        self.assertEqual(status, 200, saved)
+        if paths.ANNOTATIONS_PATH.exists():
+            paths.ANNOTATIONS_PATH.unlink()
+        paths.ANNOTATIONS_PATH.mkdir()
+        try:
+            with self.assertLogs("comfy_gallery.annotations", level="ERROR"):
+                annotations.flush_annotations()
+            self.assertTrue(annotations._annotations_cache["dirty"])
+        finally:
+            paths.ANNOTATIONS_PATH.rmdir()
+
     def test_scanning_one_workspace_does_not_block_another(self):
         ws_a = self.workspaces()["workspaces"][0]["id"]
         ws_b = self.add_img_b()
@@ -742,6 +937,9 @@ class WorkspaceServerTests(unittest.TestCase):
         self.images(ws_b)
 
         (self.img_a / "new.png").write_bytes(PNG_2X2)
+        rt_a = index.runtime(ws_a)
+        with rt_a["lock"]:
+            rt_a["last_scan"] = 0.0
         original = index._build_entry
         started = threading.Event()
         release = threading.Event()

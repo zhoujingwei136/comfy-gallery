@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 const { state } = await import('../../static/js/state.js');
 const {
   fetchImagesData,
+  fetchAlbum,
   saveAnnotation,
   saveAnnotationsBatch,
 } = await import('../../static/js/api.js');
@@ -85,4 +86,20 @@ test('批量保存标注只发一个请求，并携带每条图片的 ws 和 epo
     name: 'a.png',
   });
   assert.equal(captured.body.items[1].ws, 'ws_b');
+});
+
+test('相簿刷新参数只影响相簿请求 URL', async () => {
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(url);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ kind: 'album', images: [] }),
+    };
+  };
+  await fetchAlbum('al_demo');
+  await fetchAlbum('al_demo', true);
+  assert.equal(urls[0], '/api/album?id=al_demo');
+  assert.equal(urls[1], '/api/album?id=al_demo&refresh=1');
 });

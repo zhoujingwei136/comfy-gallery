@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 
-from . import paths
+from . import index, paths, util, workspace
 
+logger = logging.getLogger(__name__)
+
+_flush_error_logged = False
 _annotations_lock = threading.RLock()
 _annotations_flush_lock = threading.Lock()
 _annotations_cache = {
@@ -21,7 +25,22 @@ class AnnotationsReloaded(Exception):
     """客户端持有的标注版本已过期（服务端刚重新加载过标注文件）。"""
 
 
-def _read_annotations_file() -> dict:
+class BatchError(Exception):
+    """批量标注请求校验失败或版本冲突。"""
+
+    def __init__(self, message: str, status: int = 400, epoch: int | None = None):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+        self.epoch = epoch
+
+
+def _read_annotations_file() -> tuple[dict, bool]:
+    """读取标注文件，并把 roots key 规范化为唯一的绝对真实路径。
+
+    返回 ``(data, migrated)``；``migrated`` 表示旧路径写法被规范化，调用方
+    可以把数据标记为 dirty，在下一次落盘时写回规范化后的路径。
+    """
     try:
         raw = json.loads(paths.ANNOTATIONS_PATH.read_text("utf-8"))
     except Exception:
@@ -29,13 +48,31 @@ def _read_annotations_file() -> dict:
     roots = raw.get("roots") if isinstance(raw, dict) else None
     if not isinstance(roots, dict):
         roots = {}
-    return {"version": 1, "roots": roots}
+    normalized: dict[str, dict] = {}
+    changed = False
+    for root, root_map in roots.items():
+        if not isinstance(root, str) or not isinstance(root_map, dict):
+            changed = True
+            continue
+        canon = util.abs_root(root)
+        if canon != root:
+            changed = True
+        dest = normalized.setdefault(canon, {})
+        for name, ann in root_map.items():
+            if not isinstance(name, str) or not isinstance(ann, dict):
+                changed = True
+                continue
+            dest[name] = ann
+    return {"version": 1, "roots": normalized}, changed
 
 
 def _annotations_data_locked() -> dict:
     if not _annotations_cache["loaded"]:
-        _annotations_cache["data"] = _read_annotations_file()
+        data, migrated = _read_annotations_file()
+        _annotations_cache["data"] = data
         _annotations_cache["loaded"] = True
+        if migrated:
+            _annotations_cache["dirty"] = True
     return _annotations_cache["data"]
 
 
@@ -77,6 +114,7 @@ def current_epoch() -> int:
 
 def flush_annotations() -> None:
     """把内存中的标注写回文件；多次连续修改会合并，最多延迟约 1 秒。"""
+    global _flush_error_logged
     with _annotations_flush_lock:
         with _annotations_lock:
             if not _annotations_cache["loaded"] or not _annotations_cache["dirty"]:
@@ -89,23 +127,28 @@ def flush_annotations() -> None:
             )
             tmp.write_text(text, "utf-8")
             tmp.replace(paths.ANNOTATIONS_PATH)
-        except OSError:
+        except OSError as exc:
+            if not _flush_error_logged:
+                logger.error("保存标注失败：%s", exc)
+                _flush_error_logged = True
             try:
                 tmp.unlink()
             except OSError:
                 pass
             with _annotations_lock:
                 _annotations_cache["dirty"] = True
+        else:
+            _flush_error_logged = False
 
 
 def reload_annotations() -> dict:
     """从磁盘重新读取标注；尚未写入的内存改动会被丢弃。"""
     with _annotations_flush_lock:
         with _annotations_lock:
-            data = _read_annotations_file()
+            data, migrated = _read_annotations_file()
             _annotations_cache["data"] = data
             _annotations_cache["loaded"] = True
-            _annotations_cache["dirty"] = False
+            _annotations_cache["dirty"] = migrated
             _annotations_cache["epoch"] += 1
             roots = data["roots"]
             count = sum(
@@ -208,3 +251,61 @@ def set_annotations_batch(
             result.append(annotation)
         _annotations_cache["dirty"] = True
     return result
+
+
+def save_batch(body) -> dict:
+    """校验并批量保存标注请求体，失败时抛出 BatchError。"""
+    if not isinstance(body, dict):
+        body = {}
+    raw_items = body.get("items")
+    if not isinstance(raw_items, list) or not raw_items:
+        raise BatchError("缺少标注条目")
+    if len(raw_items) > 10000:
+        raise BatchError("一次最多保存 10000 条标注")
+
+    ws_roots = {
+        ws["id"]: ws["root"]
+        for ws in workspace.workspace_list()["workspaces"]
+    }
+    runtimes = {}
+    entries = []
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            raise BatchError("标注条目格式错误")
+        ws_id = str(raw.get("ws") or "").strip()
+        name = str(raw.get("name") or "")
+        if not ws_id or not name:
+            raise BatchError("缺少工作区或图片名称")
+        root = ws_roots.get(ws_id)
+        if root is None:
+            raise BatchError("工作区不存在")
+        rt = runtimes.get(ws_id)
+        if rt is None:
+            index.ensure_fresh(ws_id)
+            rt = index.runtime(ws_id)
+            runtimes[ws_id] = rt
+        with rt["lock"]:
+            exists = name in rt["by_name"]
+        if not exists:
+            raise BatchError(f"未找到该图片：{name}", 404)
+        entries.append((root, name, raw))
+
+    try:
+        result = set_annotations_batch(entries, expected_epoch=body.get("epoch"))
+    except AnnotationsReloaded:
+        raise BatchError(
+            "标注已被重新加载，请刷新后重试",
+            409,
+            epoch=current_epoch(),
+        )
+    return {
+        "ok": True,
+        "annotations": [
+            {
+                "ws": str(raw.get("ws") or "").strip(),
+                "name": str(raw.get("name") or ""),
+                "annotation": annotation,
+            }
+            for raw, annotation in zip(raw_items, result)
+        ],
+    }

@@ -10,13 +10,15 @@ import threading
 import time
 import uuid
 
-from . import paths
+from . import annotations, index, paths, util, workspace
 
 logger = logging.getLogger(__name__)
 
+_albums_flush_error_logged = False
 _albums_lock = threading.RLock()
 _albums_cache = {
     "loaded": False,
+    "dirty": False,
     "data": {"version": 1, "albums": []},
 }
 
@@ -25,7 +27,16 @@ class AlbumsWriteError(Exception):
     """相簿文件写入失败；缓存会回滚到写入前的状态。"""
 
 
-def _read_file() -> dict:
+class AlbumError(Exception):
+    """相簿业务校验失败。"""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+def _read_file() -> tuple[dict, bool]:
     try:
         raw = json.loads(paths.ALBUMS_PATH.read_text("utf-8"))
     except Exception:
@@ -34,12 +45,15 @@ def _read_file() -> dict:
     if not isinstance(albums, list):
         albums = []
     cleaned = []
+    migrated = False
     for album in albums:
         if not isinstance(album, dict):
+            migrated = True
             continue
         album_id = str(album.get("id") or "").strip()
         name = str(album.get("name") or "").strip()[:60]
         if not album_id or not name:
+            migrated = True
             continue
         items = []
         seen = set()
@@ -47,18 +61,24 @@ def _read_file() -> dict:
         if isinstance(raw_items, list):
             for item in raw_items:
                 if not isinstance(item, dict):
+                    migrated = True
                     continue
                 root = str(item.get("root") or "")
                 image_name = str(item.get("name") or "")
                 if not root or not image_name:
+                    migrated = True
                     continue
-                key = (root, image_name)
+                canon = util.abs_root(root)
+                if canon != root:
+                    migrated = True
+                key = (canon, image_name)
                 if key in seen:
+                    migrated = True
                     continue
                 seen.add(key)
                 items.append(
                     {
-                        "root": root,
+                        "root": canon,
                         "name": image_name,
                         "addedAt": item.get("addedAt"),
                     }
@@ -72,17 +92,20 @@ def _read_file() -> dict:
                 "items": items,
             }
         )
-    return {"version": 1, "albums": cleaned}
+    return {"version": 1, "albums": cleaned}, migrated
 
 
 def _data_locked() -> dict:
     if not _albums_cache["loaded"]:
-        _albums_cache["data"] = _read_file()
+        data, migrated = _read_file()
+        _albums_cache["data"] = data
         _albums_cache["loaded"] = True
+        if migrated:
+            _albums_cache["dirty"] = True
     return _albums_cache["data"]
 
 
-def _save_locked() -> None:
+def _save_locked(log_error: bool = True) -> None:
     tmp = paths.ALBUMS_PATH.with_name(
         f"{paths.ALBUMS_PATH.name}.{os.getpid()}.{threading.get_ident()}.tmp"
     )
@@ -97,7 +120,8 @@ def _save_locked() -> None:
             tmp.unlink()
         except OSError:
             pass
-        logger.error("保存相簿失败：%s", exc)
+        if log_error:
+            logger.error("保存相簿失败：%s", exc)
         raise AlbumsWriteError("保存相簿失败，请检查磁盘权限或剩余空间") from exc
 
 
@@ -107,7 +131,25 @@ def _commit_locked(before: dict) -> None:
         _save_locked()
     except AlbumsWriteError:
         _albums_cache["data"] = before
+        _albums_cache["dirty"] = True
         raise
+    _albums_cache["dirty"] = False
+
+
+def flush_albums() -> None:
+    """把因路径规范化迁移而变脏的相簿缓存写回磁盘。"""
+    global _albums_flush_error_logged
+    with _albums_lock:
+        if not _albums_cache.get("loaded") or not _albums_cache.get("dirty"):
+            return
+        try:
+            _save_locked(log_error=not _albums_flush_error_logged)
+        except AlbumsWriteError:
+            _albums_flush_error_logged = True
+            _albums_cache["dirty"] = True
+            return
+        _albums_flush_error_logged = False
+        _albums_cache["dirty"] = False
 
 
 def _new_album_id() -> str:
@@ -196,9 +238,10 @@ def get_album(album_id: str) -> dict | None:
 def reload_albums() -> dict:
     """从磁盘重新读取相簿文件，覆盖内存缓存。"""
     with _albums_lock:
-        data = _read_file()
+        data, migrated = _read_file()
         _albums_cache["data"] = data
         _albums_cache["loaded"] = True
+        _albums_cache["dirty"] = migrated
         albums_list = data["albums"]
         return {
             "ok": True,
@@ -305,3 +348,166 @@ def remove_items(album_id: str, items) -> tuple[dict | None, int, str | None]:
             album["updatedAt"] = int(time.time() * 1000)
             _commit_locked(before)
         return _copy_album(album), removed, None
+
+
+# --------------------------------------------------------------------------- #
+# 相簿服务层：解析引用、跨工作区上下文、失效清理与动作分发
+# --------------------------------------------------------------------------- #
+
+def resolve_item_refs(raw_items, require_exists: bool = True):
+    """把请求里的 ``{ws, name}`` 引用解析为 ``{root, name}`` 列表。"""
+    if not isinstance(raw_items, list):
+        return None, "items 必须是数组"
+    ws_list = workspace.workspace_list()["workspaces"]
+    ws_roots = {ws["id"]: ws["root"] for ws in ws_list}
+    resolved = []
+    seen = set()
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            continue
+        ws_id = str(raw.get("ws") or "").strip()
+        name = str(raw.get("name") or "")
+        if not ws_id or not name:
+            return None, "缺少工作区或图片名称"
+        root = ws_roots.get(ws_id)
+        if root is None:
+            return None, "工作区不存在"
+        if require_exists:
+            index.ensure_fresh(ws_id)
+            if not index.entry_for(ws_id, name):
+                return None, f"图片不存在：{name}"
+        key = (root, name)
+        if key in seen:
+            continue
+        seen.add(key)
+        resolved.append({"root": root, "name": name})
+    return resolved, None
+
+
+def album_context(album: dict, force_scan: bool = False) -> tuple[dict, dict, dict, dict]:
+    """读取相簿涉及的已注册工作区及其索引。
+
+    普通详情请求复用短期内扫描过的索引；清理失效条目需要确认真实文件状态，
+    使用 ``force_scan=True`` 强制扫描。扫描失败的工作区会记录 ``scan_ok=False``，
+    供清理时跳过。
+    """
+    ws_list = workspace.workspace_list()["workspaces"]
+    ws_by_root = {ws["root"]: ws for ws in ws_list}
+    involved = {}
+    for item in album["items"]:
+        ws = ws_by_root.get(item["root"])
+        if ws:
+            involved[ws["id"]] = ws
+
+    entries_by_ws = {}
+    scan_ok_by_ws = {}
+    for ws_id in involved:
+        if force_scan:
+            index.scan(ws_id)
+        else:
+            index.ensure_fresh(ws_id)
+        rt = index.runtime(ws_id)
+        with rt["lock"]:
+            entries_by_ws[ws_id] = dict(rt["by_name"])
+            scan_ok_by_ws[ws_id] = bool(rt.get("scan_ok"))
+    return ws_by_root, involved, entries_by_ws, scan_ok_by_ws
+
+
+def prune_missing(album_id: str) -> dict:
+    album = get_album(album_id)
+    if not album:
+        raise AlbumError("相簿不存在", 404)
+    ws_by_root, _involved, entries_by_ws, scan_ok_by_ws = album_context(
+        album, force_scan=True
+    )
+    missing = []
+    skipped = 0
+    skipped_workspaces = set()
+    for item in album["items"]:
+        ws = ws_by_root.get(item["root"])
+        if not ws:
+            # 工作区已从注册表删除：这条引用确实已经失效
+            missing.append({"root": item["root"], "name": item["name"]})
+            continue
+        if not scan_ok_by_ws.get(ws["id"], False):
+            # 目录临时不可用（外接盘未挂载、权限变化等）：本轮保留引用
+            skipped += 1
+            skipped_workspaces.add(ws["id"])
+            continue
+        if item["name"] not in entries_by_ws.get(ws["id"], {}):
+            missing.append({"root": item["root"], "name": item["name"]})
+    removed = 0
+    if missing:
+        album, removed, error = remove_items(album_id, missing)
+        if error:
+            raise AlbumError(error)
+    return {
+        **list_payload(),
+        "album": _summary(album),
+        "removed": removed,
+        "skipped": skipped,
+        "skipped_workspaces": len(skipped_workspaces),
+    }
+
+
+def handle_action(body) -> dict:
+    """处理 POST /api/albums 的 action 分发。"""
+    if not isinstance(body, dict):
+        body = {}
+    action = str(body.get("action") or "").strip().lower()
+    if action == "create":
+        items, error = resolve_item_refs(body.get("items") or [], require_exists=True)
+        if error:
+            raise AlbumError(error)
+        album, error = create_album(str(body.get("name") or ""), items)
+        if error:
+            raise AlbumError(error)
+        return {**list_payload(), "album": _summary(album)}
+    if action == "rename":
+        album, error = rename_album(
+            str(body.get("id") or "").strip(), str(body.get("name") or "")
+        )
+        if error:
+            raise AlbumError(error)
+        return {**list_payload(), "album": _summary(album)}
+    if action == "delete":
+        album_id = str(body.get("id") or "").strip()
+        _deleted, error = delete_album(album_id)
+        if error:
+            raise AlbumError(error)
+        return {**list_payload(), "removed": album_id}
+    if action == "add_items":
+        album_id = str(body.get("id") or "").strip()
+        raw_items = body.get("items") or []
+        if not isinstance(raw_items, list) or not raw_items:
+            raise AlbumError("请选择图片")
+        items, error = resolve_item_refs(raw_items, require_exists=True)
+        if error:
+            raise AlbumError(error)
+        album, added, error = add_items(album_id, items)
+        if error:
+            raise AlbumError(error)
+        return {
+            **list_payload(),
+            "album": _summary(album),
+            "added": added,
+        }
+    if action == "remove_items":
+        album_id = str(body.get("id") or "").strip()
+        raw_items = body.get("items") or []
+        if not isinstance(raw_items, list):
+            raise AlbumError("items 必须是数组")
+        items, error = resolve_item_refs(raw_items, require_exists=False)
+        if error:
+            raise AlbumError(error)
+        album, removed, error = remove_items(album_id, items)
+        if error:
+            raise AlbumError(error)
+        return {
+            **list_payload(),
+            "album": _summary(album),
+            "removed": removed,
+        }
+    if action == "prune_missing":
+        return prune_missing(str(body.get("id") or "").strip())
+    raise AlbumError("未知操作")

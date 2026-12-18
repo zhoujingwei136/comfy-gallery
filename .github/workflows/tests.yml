@@ -1,0 +1,27 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install optional Pillow for thumbnail tests
+        run: python3 -m pip install --quiet pillow
+      - name: Python tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Frontend tests
+        run: npm test
+      - name: Syntax checks
+        run: |
+          python3 -m py_compile server.py comfy_gallery/*.py
+          for f in static/js/*.js static/js/components/*.js; do node --check "$f"; done

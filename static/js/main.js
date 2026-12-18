@@ -22,30 +22,40 @@ import { initData, loadImages } from './data.js';
 import { refreshIndex } from './api.js';
 import { emit, state } from './state.js';
 
-readURLState();
-initTheme();
-enhanceAllSelects();
+function safeInit(name, fn) {
+  try {
+    return fn();
+  } catch (err) {
+    console.error(`[comfy-gallery] 初始化失败：${name}`, err);
+    toast(`${name}初始化失败`);
+    return null;
+  }
+}
 
-initData();
-initGallery();
-initTimeline();
-initViewer();
-initAnnotations();
-initSettings();
-initFilters();
-initNewImages();
-initCompare();
-initStats();
-initBackToTop();
-initSelection();
-initSidebar();
+safeInit('地址状态', readURLState);
+safeInit('主题', initTheme);
+safeInit('下拉框', enhanceAllSelects);
+
+safeInit('数据', initData);
+safeInit('瀑布流', initGallery);
+safeInit('时间轴', initTimeline);
+safeInit('查看器', initViewer);
+safeInit('标注', initAnnotations);
+safeInit('设置', initSettings);
+safeInit('筛选', initFilters);
+safeInit('新图检测', initNewImages);
+safeInit('对比', initCompare);
+safeInit('统计', initStats);
+safeInit('回到顶端', initBackToTop);
+safeInit('多选', initSelection);
+safeInit('侧栏', initSidebar);
 
 const refreshBtn = $('#refreshBtn');
 refreshBtn.addEventListener('click', async () => {
   refreshBtn.classList.add('spinning');
   try {
     if (!state.albumId) await refreshIndex();
-    const result = await loadImages({ silent: true });
+    const result = await loadImages({ silent: true, refresh: true });
     if (!result) return;
     if (result.ok) {
       toast('已刷新');
@@ -63,7 +73,18 @@ refreshBtn.addEventListener('click', async () => {
 });
 
 (async () => {
-  await Promise.all([initWorkspaces(), initAlbums()]);
-  syncURL();
-  await loadImages();
+  const results = await Promise.allSettled([initWorkspaces(), initAlbums()]);
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      console.error('[comfy-gallery] 工作区或相簿初始化失败', result.reason);
+      toast('工作区或相簿初始化失败');
+    }
+  }
+  safeInit('地址栏同步', syncURL);
+  try {
+    await loadImages();
+  } catch (err) {
+    console.error('[comfy-gallery] 加载图片失败', err);
+    toast('加载图片失败');
+  }
 })();

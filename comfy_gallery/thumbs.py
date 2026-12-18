@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -13,12 +14,27 @@ from .state import LOCK as _lock, STATE
 
 _thumb_lock = threading.BoundedSemaphore(4)
 _cleanup_lock = threading.Lock()
+_THUMB_NAME_RE = re.compile(r"^([0-9a-f]{12})-([0-9a-f]{28})(?:-w(\d+))?\.webp$")
 
 
 def thumb_file(root: str, name: str, entry: dict, width: int) -> Path:
     raw = f"{root}|{name}|{entry['mtime']}|{entry['size']}|{width}"
     digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:28]
-    return paths.THUMB_DIR / f"{util.root_tag(root)}-{digest}.webp"
+    # 默认宽度沿用旧文件名以复用已有缓存；其他宽度带后缀，清理时可据此还原宽度。
+    suffix = "" if width == paths.THUMB_WIDTH_DEFAULT else f"-w{width}"
+    return paths.THUMB_DIR / f"{util.root_tag(root)}-{digest}{suffix}.webp"
+
+
+def _thumb_width_from_name(filename: str) -> int | None:
+    match = _THUMB_NAME_RE.match(filename)
+    if not match:
+        return None
+    if match.group(3) is None:
+        return paths.THUMB_WIDTH_DEFAULT
+    width = int(match.group(3))
+    if paths.THUMB_WIDTH_MIN <= width <= paths.THUMB_WIDTH_MAX:
+        return width
+    return None
 
 
 def make_thumb(src: Path, dest: Path, width: int, ws_id: str) -> bool:
@@ -91,7 +107,7 @@ def cleanup_thumbs(ws_id: str | None = None) -> dict:
     """
     with _cleanup_lock:
         paths.THUMB_DIR.mkdir(parents=True, exist_ok=True)
-        targets: dict[str, set[str]] = {}
+        targets: dict[str, tuple[str, list[dict]]] = {}
         with _lock:
             ids = [ws_id] if ws_id else list(STATE["order"])
             roots = [
@@ -112,10 +128,21 @@ def cleanup_thumbs(ws_id: str | None = None) -> dict:
             if not scan_ok:
                 # 目录暂时不可读时保守跳过，避免误删稍后还能用的缩略图
                 continue
-            targets[util.root_tag(root)] = {
-                thumb_file(root, e["name"], e, paths.THUMB_WIDTH_DEFAULT).name
-                for e in entries
-            }
+            targets[util.root_tag(root)] = (root, entries)
+
+        valid_names: dict[tuple[str, int], set[str]] = {}
+
+        def known_names(tag: str, width: int) -> set[str]:
+            key = (tag, width)
+            names = valid_names.get(key)
+            if names is None:
+                root, entries = targets[tag]
+                names = {
+                    thumb_file(root, e["name"], e, width).name
+                    for e in entries
+                }
+                valid_names[key] = names
+            return names
 
         removed = 0
         freed = 0
@@ -126,16 +153,15 @@ def cleanup_thumbs(ws_id: str | None = None) -> dict:
                 st = path.stat()
             except OSError:
                 continue
-            # 文件名形如 <根目录标签>-<摘要>.webp：
-            # 未注册工作区的标签直接清理；已注册工作区只删除扫描成功后的孤儿
+            # 文件名形如 <根目录标签>-<摘要>.webp 或 <根目录标签>-<摘要>-w<宽>.webp：
+            # 未注册工作区的标签直接清理；已注册工作区只删除扫描成功后的孤儿，
+            # 并按文件名中的宽度校验对应宽度的缩略图，避免误删非默认宽度缓存。
             tag, sep, _digest = path.name.partition("-")
-            removable = (
-                sep
-                and (
-                    tag not in known_tags
-                    or (tag in targets and path.name not in targets[tag])
-                )
-            )
+            if sep and tag in targets:
+                width = _thumb_width_from_name(path.name)
+                removable = width is None or path.name not in known_names(tag, width)
+            else:
+                removable = bool(sep) and tag not in known_tags
             if removable:
                 try:
                     path.unlink()

@@ -23,9 +23,12 @@ ANNOTATIONS_FLUSH_INTERVAL = 1  # 标注改动最多合并 1 秒后落盘
 DEFAULT_ROOT = str(Path.home() / "ComfyUI-Shared" / "output")
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
 THUMB_WIDTH_DEFAULT = 600
+THUMB_WIDTH_MIN = 120
+THUMB_WIDTH_MAX = 1280
 THUMB_CACHE_MAX = 500 * 1024 * 1024    # 缩略图缓存上限
 THUMB_CACHE_TARGET = 400 * 1024 * 1024  # 超限后清理到的目标大小
 CLEAN_INTERVAL = 600                    # 自动清理的最小间隔（秒）
+SCAN_FRESH_SECONDS = 5.0                # 短时间内的重复请求复用最近一次扫描结果
 
 _WS_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 

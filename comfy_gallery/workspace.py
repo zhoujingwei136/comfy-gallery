@@ -45,6 +45,7 @@ def load_config() -> None:
     workspaces: list[dict] = []
     active = ""
     legacy = False
+    needs_save = False
     seen_roots: set[str] = set()
     seen_ids: set[str] = set()
 
@@ -52,25 +53,34 @@ def load_config() -> None:
     if isinstance(raw_list, list):
         for item in raw_list:
             if not isinstance(item, dict):
+                needs_save = True
                 continue
             raw_root = item.get("root")
             if not isinstance(raw_root, str) or not raw_root.strip():
+                needs_save = True
                 continue
             root = util.abs_root(raw_root)
-            if root in seen_roots:
+            if root != raw_root:
+                needs_save = True
+            root_key = util.root_key(root)
+            if root_key in seen_roots:
+                needs_save = True
                 continue
             wid = str(item.get("id") or "").strip()
             if not wid or not paths.valid_ws_id(wid) or wid in seen_ids:
                 wid = _new_ws_id()
                 while wid in seen_ids:
                     wid = _new_ws_id()
+                needs_save = True
             name = str(item.get("name") or "").strip()[:60] or _default_ws_name(root)
             workspaces.append({"id": wid, "name": name, "root": root})
-            seen_roots.add(root)
+            seen_roots.add(root_key)
             seen_ids.add(wid)
         raw_active = cfg.get("active") if isinstance(cfg, dict) else ""
         if isinstance(raw_active, str) and raw_active in seen_ids:
             active = raw_active
+        elif raw_active:
+            needs_save = True
     elif isinstance(cfg, dict) and isinstance(cfg.get("root"), str) and cfg["root"].strip():
         # 旧版 config.json：{"root": "..."}，迁移为单个工作区
         root = util.abs_root(cfg["root"])
@@ -78,6 +88,7 @@ def load_config() -> None:
         workspaces.append({"id": wid, "name": _default_ws_name(root), "root": root})
         active = wid
         legacy = True
+        needs_save = True
 
     if not workspaces:
         root = util.abs_root(paths.DEFAULT_ROOT)
@@ -85,6 +96,7 @@ def load_config() -> None:
         workspaces.append({"id": wid, "name": _default_ws_name(root), "root": root})
         active = wid
         legacy = True
+        needs_save = True
     if not active:
         active = workspaces[0]["id"]
 
@@ -93,8 +105,9 @@ def load_config() -> None:
         STATE["order"] = [w["id"] for w in workspaces]
         STATE["active"] = active
         STATE["runtimes"] = {}
-    if legacy:
+    if needs_save:
         save_config()
+    if legacy:
         migrations.migrate_legacy_index(active)
         migrations.migrate_legacy_thumbs(active)
 
@@ -154,9 +167,10 @@ def add_workspace(root: str, name: str = "") -> tuple[dict | None, str | None]:
         return None, f"目录不存在：{root}"
     if not os.access(root, os.R_OK | os.X_OK):
         return None, f"没有读取权限：{root}"
+    target_key = util.root_key(root)
     with _lock:
         for ws in STATE["workspaces"].values():
-            if ws["root"] == root:
+            if util.root_key(ws["root"]) == target_key:
                 return None, f"该目录已是工作区：{ws['name']}"
         wid = _new_ws_id()
         while wid in STATE["workspaces"]:

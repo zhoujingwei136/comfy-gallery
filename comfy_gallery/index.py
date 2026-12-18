@@ -138,87 +138,114 @@ def _build_entry(path: Path, rel: str, st: os.stat_result) -> dict:
     return entry
 
 
-def scan(ws_id: str, force: bool = False) -> dict:
-    rt = runtime(ws_id)
+def _scan_locked(ws_id: str, rt: dict, force: bool = False) -> dict:
+    """在调用方已持有 rt['scan_lock'] 时执行扫描。"""
     root = workspace.ws_root(ws_id)
     root_path = Path(root)
+    with rt["lock"]:
+        old_cache_len = len(rt["cache"])
+        cache: dict = {} if force else dict(rt["cache"])
+    entries: list[dict] = []
+    changed = force
+
+    walk_failed = False
+
+    def on_walk_error(_exc):
+        nonlocal walk_failed
+        walk_failed = True
+
+    scan_ok = False
+    if root_path.is_dir():
+        root_str = str(root_path)
+        for dirpath, dirnames, filenames in os.walk(root_str, onerror=on_walk_error):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            for fname in sorted(filenames):
+                if fname.startswith("."):
+                    continue
+                if os.path.splitext(fname)[1].lower() not in paths.IMAGE_EXTS:
+                    continue
+                full = os.path.join(dirpath, fname)
+                try:
+                    st = os.stat(full)
+                except OSError:
+                    continue
+                key = full
+                cached = cache.get(key)
+                if (
+                    cached
+                    and cached.get("mtime_ns") == st.st_mtime_ns
+                    and cached.get("size") == st.st_size
+                ):
+                    entry = cached.get("data")
+                else:
+                    entry = None
+                if entry is None:
+                    rel = os.path.relpath(full, root_str)
+                    entry = _build_entry(Path(full), rel, st)
+                    cache[key] = {
+                        "mtime_ns": st.st_mtime_ns,
+                        "size": st.st_size,
+                        "data": entry,
+                    }
+                    changed = True
+                entries.append(entry)
+        scan_ok = not walk_failed
+
+    entries.sort(key=lambda e: e["name"].lower())
+    by_name = {e["name"]: e for e in entries}
+
+    # 只保留当前根目录下的缓存，避免历史路径无限增长
+    prefix = str(root_path) + os.sep
+    cache = {k: v for k, v in cache.items() if k.startswith(prefix)}
+
+    if len(cache) != old_cache_len:
+        changed = True
+    with rt["lock"]:
+        rt["entries"] = entries
+        rt["by_name"] = by_name
+        rt["cache"] = cache
+        rt["last_scan"] = time.time()
+        rt["scan_ok"] = scan_ok
+        if changed:
+            rt["dirty"] = True
+    return {
+        "ws": ws_id,
+        "root": root,
+        "exists": root_path.is_dir(),
+        "count": len(entries),
+    }
+
+
+def scan(ws_id: str, force: bool = False) -> dict:
+    rt = runtime(ws_id)
     # 同一个工作区的扫描串行执行；构建索引时只持有工作区自己的扫描锁，
     # 不阻塞其他工作区，也不阻塞读取缩略图/查看器所需的旧索引。
     with rt["scan_lock"]:
+        return _scan_locked(ws_id, rt, force=force)
+
+
+def ensure_fresh(ws_id: str, max_age: float | None = None) -> dict:
+    """短时间内复用最近一次扫描结果，避免频繁全目录 os.walk。
+
+    ``max_age`` 为 None 时使用 ``paths.SCAN_FRESH_SECONDS``；显式刷新应直接调用
+    ``scan()``。即使在这里跳过扫描，也会返回当前的摘要信息。
+    """
+    rt = runtime(ws_id)
+    if max_age is None:
+        max_age = paths.SCAN_FRESH_SECONDS
+    root = workspace.ws_root(ws_id)
+    with rt["scan_lock"]:
         with rt["lock"]:
-            old_cache_len = len(rt["cache"])
-            cache: dict = {} if force else dict(rt["cache"])
-        entries: list[dict] = []
-        changed = force
-
-        walk_failed = False
-
-        def on_walk_error(_exc):
-            nonlocal walk_failed
-            walk_failed = True
-
-        scan_ok = False
-        if root_path.is_dir():
-            root_str = str(root_path)
-            for dirpath, dirnames, filenames in os.walk(root_str, onerror=on_walk_error):
-                dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
-                for fname in sorted(filenames):
-                    if fname.startswith("."):
-                        continue
-                    if os.path.splitext(fname)[1].lower() not in paths.IMAGE_EXTS:
-                        continue
-                    full = os.path.join(dirpath, fname)
-                    try:
-                        st = os.stat(full)
-                    except OSError:
-                        continue
-                    key = full
-                    cached = cache.get(key)
-                    if (
-                        cached
-                        and cached.get("mtime_ns") == st.st_mtime_ns
-                        and cached.get("size") == st.st_size
-                    ):
-                        entry = cached.get("data")
-                    else:
-                        entry = None
-                    if entry is None:
-                        rel = os.path.relpath(full, root_str)
-                        entry = _build_entry(Path(full), rel, st)
-                        cache[key] = {
-                            "mtime_ns": st.st_mtime_ns,
-                            "size": st.st_size,
-                            "data": entry,
-                        }
-                        changed = True
-                    entries.append(entry)
-            scan_ok = not walk_failed
-
-        entries.sort(key=lambda e: e["name"].lower())
-        by_name = {e["name"]: e for e in entries}
-
-        # 只保留当前根目录下的缓存，避免历史路径无限增长
-        prefix = str(root_path) + os.sep
-        cache = {k: v for k, v in cache.items() if k.startswith(prefix)}
-
-        if len(cache) != old_cache_len:
-            changed = True
-        with rt["lock"]:
-            rt["entries"] = entries
-            rt["by_name"] = by_name
-            rt["cache"] = cache
-            rt["last_scan"] = time.time()
-            rt["scan_ok"] = scan_ok
-            if changed:
-                rt["dirty"] = True
-        result = {
-            "ws": ws_id,
-            "root": root,
-            "exists": root_path.is_dir(),
-            "count": len(entries),
-        }
-
-    return result
+            last = float(rt.get("last_scan") or 0.0)
+            if max_age > 0 and last and (time.time() - last) < max_age:
+                return {
+                    "ws": ws_id,
+                    "root": root,
+                    "exists": Path(root).is_dir(),
+                    "count": len(rt["entries"]),
+                    "skipped": True,
+                }
+        return _scan_locked(ws_id, rt, force=False)
 
 
 def entry_for(ws_id: str, name: str) -> dict | None:
