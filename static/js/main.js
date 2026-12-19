@@ -20,7 +20,7 @@ import { initSidebar } from './sidebar.js';
 import { initSelection } from './selection.js';
 import { initData, loadImages } from './data.js';
 import { refreshIndex } from './api.js';
-import { emit, state } from './state.js';
+import { emit, on, state } from './state.js';
 
 function safeInit(name, fn) {
   try {
@@ -51,7 +51,14 @@ safeInit('多选', initSelection);
 safeInit('侧栏', initSidebar);
 
 const refreshBtn = $('#refreshBtn');
+on('workspaces:updated', () => {
+  refreshBtn.classList.toggle('hidden', !state.isLocal);
+});
 refreshBtn.addEventListener('click', async () => {
+  if (!state.isLocal) {
+    toast('刷新索引仅限本机访问');
+    return;
+  }
   refreshBtn.classList.add('spinning');
   try {
     if (!state.albumId) await refreshIndex();

@@ -287,6 +287,7 @@ comfy-gallery/
 - 落盘失败会记录错误日志（连续失败只记录一次，成功后恢复），内存中的 dirty 状态保留以便重试。
 - 文件损坏或读取失败时会先备份为 `annotations.json.corrupt-<时间戳>`，进入只读保护状态，
   后续单条/批量保存返回 500 并提示修复原文件；修复后在设置里重新加载标注即可恢复。
+  `reload_annotations()` 返回 `read_only` 与 `backup_path`，重新加载后仍无法解析时前端明确提示失败。
 
 ### `albums.json`
 
@@ -299,7 +300,7 @@ comfy-gallery/
   状态由后台线程调用 `flush_albums()` 落盘。
 - 支持 `reload_albums()` 从磁盘重新读取；设置里「重新加载相簿」仅本机可见。
 - 相簿文件损坏或读取失败时会备份为 `albums.json.corrupt-<时间戳>` 并进入只读保护，写操作返回 500；
-  修复文件并重新加载相簿后恢复。
+  修复文件并重新加载相簿后恢复；`reload_albums()` 同样返回 `read_only` 与 `backup_path`。
 - 相簿成员校验、批量标注保存只复用现有索引（从未扫描时才补一次 `index.ensure_scanned`），
   不会因为保存标注或加图触发全目录扫描。
 
@@ -331,7 +332,11 @@ comfy-gallery/
 - `config.json`、`annotations.json`、`albums.json` 只有文件不存在时才视为空数据；读取或 JSON
   解析失败时会把原文件复制为 `<文件名>.corrupt-<时间戳>`，保留原文件并进入只读保护。
 - 只读期间相应写接口返回 500 和可读提示；标注/相簿手动修复后可通过「重新加载」恢复，
-  配置修复后重启服务或重新加载配置恢复。
+  配置修复后重启服务恢复。
+- `/api/workspaces` 与 `/api/status` 的 `storage` 字段返回
+  `{config, annotations, albums}` 各自的 `{read_only, backup}`；前端 `storage.js` 据此在页面顶部
+  常驻显示只读文件与备份路径，并在修复后重新加载时自动隐藏。重新加载接口的响应也会附带
+  `read_only`、`backup_path`（以及最新 `storage`），文件仍损坏时前端不会显示成功提示。
 - 备份文件和原子写临时文件（`config.json.*`、`annotations.json.*`、`albums.json.*`）
   都在 `.gitignore` 中忽略，避免个人数据被误提交。
 
@@ -392,24 +397,24 @@ comfy-gallery/
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/workspaces` | 工作区列表与当前客户端是否本机 |
+| GET | `/api/workspaces` | 工作区列表、当前客户端是否本机与存储只读状态 `storage` |
 | POST | `/api/workspaces` | 添加 / 重命名 / 删除工作区（仅本机） |
 | GET | `/api/albums` | 相簿列表（id、名称、数量） |
 | GET | `/api/album?id=[&refresh=1]` | 相簿详情：可用图片、缺失数量与标注 epoch；`refresh=1` 强制重新扫描 |
-| POST | `/api/albums` | 相簿操作：create / rename / delete / add_items / remove_items / prune_missing |
-| POST | `/api/albums/reload` | 从磁盘重新加载相簿（仅本机） |
+| POST | `/api/albums` | 相簿操作：create / rename / delete / add_items / remove_items / prune_missing（局域网可用） |
+| POST | `/api/albums/reload` | 从磁盘重新加载相簿；返回 `read_only` / `backup_path` 与 `storage`（仅本机） |
 | GET | `/api/images?ws=` | 当前工作区图片条目（已含 favorite/rating/tags/wsId/wsName）与 epoch |
 | GET | `/api/meta?name=&ws=` | 原始 `prompt` / `workflow` JSON |
 | GET | `/api/thumb?name=&ws=&w=` | WebP 缩略图（或原图降级） |
 | GET | `/api/image?name=&ws=` | 原图 |
 | GET | `/download/<name>?ws=` | 下载原图（attachment） |
-| GET | `/api/status?ws=` | 当前工作区状态与目录 mtime |
-| POST | `/api/refresh?ws=` | 强制增量扫描当前工作区 |
+| GET | `/api/status?ws=` | 当前工作区状态、目录 mtime 与存储只读状态 `storage` |
+| POST | `/api/refresh?ws=` | 增量扫描当前工作区（仅本机） |
 | GET | `/api/cache` | 缓存占用信息 |
-| POST | `/api/cache/clean` | 立即清理缓存 |
-| POST | `/api/annotations?ws=` | 保存单张图片标注 |
-| POST | `/api/annotations/batch` | 批量保存跨工作区标注，整批原子校验与写入 |
-| POST | `/api/annotations/reload` | 从磁盘重新加载标注（仅本机） |
+| POST | `/api/cache/clean` | 立即清理缓存（仅本机） |
+| POST | `/api/annotations?ws=` | 保存单张图片标注（局域网可用） |
+| POST | `/api/annotations/batch` | 批量保存跨工作区标注，整批原子校验与写入（局域网可用） |
+| POST | `/api/annotations/reload` | 从磁盘重新加载标注；返回 `read_only` / `backup_path` 与 `storage`（仅本机） |
 | POST | `/api/reveal` | 在 Finder 中定位图片/目录（仅本机） |
 
 文件响应带 `ETag`，支持 `If-None-Match` 304 缓存协商；静态资源使用 `no-cache`，
@@ -447,7 +452,8 @@ comfy-gallery/
   - `album-ui.js`：相簿名称输入弹窗与相簿选择弹窗；
   - `sidebar.js`：左侧工作区/相簿视图栏、相簿标题栏与移动端抽屉；
   - `selection.js`：多选状态、批量操作、批量评分/标签弹窗与相簿加入/移出。
-- `annotations.js` 中的批量修改先更新内存并合并事件，再防抖批量保存；失败时统一回滚并恢复标签。
+- `annotations.js` 中的批量修改先更新内存并合并事件，再防抖批量保存；失败时统一回滚并恢复标签；
+  `storage.js` 把工作区、状态轮询和重新加载接口返回的只读状态渲染为顶部常驻横幅，并生成重新加载失败文案。
 
 ### 初始化顺序
 
@@ -491,17 +497,18 @@ python3 -m unittest discover -s tests -v   # 服务端 API / 工作区 / 缓存�
 npm test                                   # 前端纯逻辑测试（需要 Node.js，仅测试时使用）
 ```
 
-- 后端测试位于 `tests/test_server.py`（23 个集成/服务测试）和 `tests/test_meta.py`（7 个核心解析测试）。
+- 后端测试位于 `tests/test_server.py`（24 个集成/服务测试）和 `tests/test_meta.py`（7 个核心解析测试）。
   `test_server.py` 使用临时目录和本地随机端口，不接触真实图片目录和用户数据，覆盖旧配置迁移、
   工作区增删改、路径规范化与旧数据迁移、标注隔离与重载、跨工作区相簿 CRUD、工作区删除后相簿恢复、
   失效条目清理与临时不可用工作区跳过、相簿写盘失败回滚与重载、跨工作区批量标注原子写入、
   扫描新鲜度、负载结构、批量/并发锁范围、多宽度缩略图清理安全性、损坏 JSON 备份与只读保护、
-  配置写失败回滚、POST 跨站与 Content-Type 校验、通用 500 错误及写操作复用索引。
+  配置写失败回滚、POST 跨站与 Content-Type 校验、通用 500 错误、写操作复用索引、
+  只读状态同步、重新加载仍损坏时的明确返回，以及维护接口仅本机/相簿接口局域网可用的权限边界。
   `test_meta.py` 覆盖 PNG `tEXt` / `zTXt` / `iTXt` 文本块读取与 ComfyUI KSampler、
   SamplerCustom/sigmas 链、LoRA、SeedNode、ConditioningCombine 和无采样器兜底参数提取。
 - 前端测试位于 `tests/frontend/`，使用 `node --test`，通过轻量 DOM/存储桩测试纯逻辑模块：
   搜索语法、相似度、URL 状态、API 错误状态、相簿刷新参数、图片跨工作区标识、批量标注合并与回滚、
-  工作区重命名刷新等。
+  工作区重命名刷新、只读横幅与重新加载失败文案等。
 - `tests/frontend/setup.js` 提供 `localStorage` 模拟；运行前端测试需要 Node.js。
 - 修改后端后建议执行 `python3 -m py_compile server.py comfy_gallery/*.py`，
   修改前端后可用 `node --check <文件>` 检查语法。
@@ -551,6 +558,7 @@ comfy-gallery/
 │       ├── data.js        # 索引获取、应用与刷新
 │       ├── workspaces.js  # 工作区切换与地址栏参数
 │       ├── albums.js      # 相簿列表、当前相簿与跨工作区视图数据
+│       ├── storage.js     # 只读保护状态横幅与重新加载结果文案
 │       ├── album-ui.js    # 相簿名称/选择弹窗
 │       ├── sidebar.js     # 左侧工作区/相簿视图栏与相簿标题栏
 │       ├── selection.js   # 多选模式与批量操作
@@ -590,9 +598,10 @@ comfy-gallery/
   带 JSON body 的接口还必须使用 `Content-Type: application/json`，防止简单表单跨站提交。
 - 未捕获异常会记录完整堆栈到服务端日志，客户端只收到通用的「服务器内部错误」文案，不泄露内部细节。
 - 默认只监听 `127.0.0.1`；`--lan` 或 `start.command` 才会监听 `0.0.0.0`。
-- 局域网模式没有登录认证：同网络设备可以浏览、搜索、下载图片、修改标注、编辑相簿和切换工作区。
-- 仅本机接口根据客户端地址判断（127.0.0.1 / ::1）：新增/重命名/删除工作区、
-  重新加载标注/相簿、Finder 定位禁止局域网设备调用；设置页对局域网设备隐藏这些管理控件。
+- 局域网模式没有登录认证：同网络设备可以浏览、搜索、下载图片、修改标注、编辑相簿和切换工作区
+  （标注与相簿编辑对局域网开放是有意设计）。
+- 仅本机接口根据客户端地址判断（127.0.0.1 / ::1）：新增/重命名/删除工作区、重新加载标注/相簿、
+  清理缓存、刷新索引、Finder 定位禁止局域网设备调用；设置页和顶栏对局域网设备隐藏这些管理控件。
 - 静态文件服务会解析并校验目标路径，防止 `../` 越界访问；图片读取和下载只允许索引中存在且位于工作区根目录内的文件。
 - 运行数据 `config.json`、`annotations.json`、`albums.json`、`.cache/` 均在 `.gitignore` 中，不会随仓库提交。
 

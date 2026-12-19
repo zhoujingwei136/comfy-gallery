@@ -3,6 +3,7 @@
 import { state, on, emit } from './state.js';
 import { $, toast } from './dom.js';
 import { fetchStatus, fetchImagesData } from './api.js';
+import { applyStorageStatus } from './storage.js';
 
 const newImagesPill = $('#newImagesPill');
 const newImagesText = $('#newImagesText');
@@ -47,6 +48,7 @@ export function initNewImages() {
     try {
       const s = await fetchStatus();
       if (wsId !== state.wsId) return;
+      if (s.storage) applyStorageStatus(s.storage);
       if (!s.dir_mtime_ns || !state.dirMtime || String(s.dir_mtime_ns) === String(state.dirMtime)) {
         return;
       }

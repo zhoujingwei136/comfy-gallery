@@ -259,6 +259,17 @@ def _normalize_items(items) -> list[dict]:
     return result
 
 
+def storage_status() -> dict:
+    """返回 albums.json 是否处于只读保护以及损坏备份位置（首次调用会读取文件）。"""
+    with _albums_lock:
+        _data_locked()
+        backup = _albums_cache.get("backup_path")
+        return {
+            "read_only": bool(_albums_cache.get("read_only")),
+            "backup": str(backup) if backup else None,
+        }
+
+
 def list_payload() -> dict:
     with _albums_lock:
         data = _data_locked()
@@ -285,6 +296,8 @@ def reload_albums() -> dict:
             "ok": True,
             "album_count": len(albums_list),
             "items": sum(len(album["items"]) for album in albums_list),
+            "read_only": bool(read_only),
+            "backup_path": str(backup_path) if backup_path else None,
         }
 
 

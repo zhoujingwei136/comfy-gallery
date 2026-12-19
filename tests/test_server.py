@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -197,6 +198,8 @@ class WorkspaceServerTests(unittest.TestCase):
         payload = self.workspaces()
         self.assertTrue(payload["is_local"])
         self.assertEqual(len(payload["workspaces"]), 1)
+        for key in ("config", "annotations", "albums"):
+            self.assertEqual(payload["storage"][key], {"read_only": False, "backup": None})
         ws_id = payload["workspaces"][0]["id"]
         self.assertEqual(payload["workspaces"][0]["root"], self.root_a)
 
@@ -311,6 +314,8 @@ class WorkspaceServerTests(unittest.TestCase):
         status, reloaded = self.request("/api/annotations/reload", "POST")
         self.assertEqual(status, 200, reloaded)
         self.assertEqual(reloaded["count"], 1)
+        self.assertFalse(reloaded["read_only"])
+        self.assertIsNone(reloaded["backup_path"])
         epoch1 = reloaded["epoch"]
         self.assertEqual(epoch1, epoch0 + 1)
         data = self.images(ws_a)
@@ -746,6 +751,8 @@ class WorkspaceServerTests(unittest.TestCase):
         status, reloaded = self.request("/api/albums/reload", "POST")
         self.assertEqual(status, 200, reloaded)
         self.assertEqual(reloaded["album_count"], 1)
+        self.assertFalse(reloaded["read_only"])
+        self.assertIsNone(reloaded["backup_path"])
         self.assertEqual(reloaded["albums"][0]["name"], "磁盘相簿")
         self.assertEqual(self.request("/api/albums")[1]["albums"][0]["name"], "磁盘相簿")
 
@@ -944,15 +951,27 @@ class WorkspaceServerTests(unittest.TestCase):
 
 
     def test_corrupt_annotations_backs_up_and_enters_read_only(self):
-        ws_a = self.workspaces()["workspaces"][0]["id"]
         original = "{ not valid json"
         paths.ANNOTATIONS_PATH.write_text(original, "utf-8")
+        payload = self.workspaces()
+        ws_a = payload["workspaces"][0]["id"]
+        self.assertTrue(payload["storage"]["annotations"]["read_only"])
+        self.assertTrue(payload["storage"]["annotations"]["backup"])
+        self.assertFalse(payload["storage"]["config"]["read_only"])
+        self.assertFalse(payload["storage"]["albums"]["read_only"])
         data = self.images(ws_a)
         self.assertEqual(data["images"][0]["favorite"], False)
         backups = sorted(self.base.glob("annotations.json.corrupt-*"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_text("utf-8"), original)
         self.assertEqual(paths.ANNOTATIONS_PATH.read_text("utf-8"), original)
+
+        status, status_payload = self.request(f"/api/status?ws={ws_a}")
+        self.assertEqual(status, 200, status_payload)
+        self.assertTrue(status_payload["storage"]["annotations"]["read_only"])
+        self.assertEqual(
+            status_payload["storage"]["annotations"]["backup"], str(backups[0])
+        )
 
         status, err = self.request(
             f"/api/annotations?ws={ws_a}",
@@ -970,12 +989,23 @@ class WorkspaceServerTests(unittest.TestCase):
         self.assertIn("只读保护", err["error"])
         self.assertEqual(paths.ANNOTATIONS_PATH.read_text("utf-8"), original)
 
+        # 文件仍损坏时重新加载不应伪装成功，响应要明确说明仍为只读
+        status, still_bad = self.request("/api/annotations/reload", "POST")
+        self.assertEqual(status, 200, still_bad)
+        self.assertTrue(still_bad["read_only"])
+        self.assertTrue(still_bad["backup_path"])
+        self.assertTrue(still_bad["storage"]["annotations"]["read_only"])
+        self.assertTrue(Path(still_bad["backup_path"]).is_file())
+
         # 手动修复文件后重新加载，恢复正常写入
         paths.ANNOTATIONS_PATH.write_text(
             json.dumps({"version": 1, "roots": {}}, ensure_ascii=False), "utf-8"
         )
         status, reloaded = self.request("/api/annotations/reload", "POST")
         self.assertEqual(status, 200, reloaded)
+        self.assertFalse(reloaded["read_only"])
+        self.assertIsNone(reloaded["backup_path"])
+        self.assertFalse(reloaded["storage"]["annotations"]["read_only"])
         status, saved = self.request(
             f"/api/annotations?ws={ws_a}",
             "POST",
@@ -994,6 +1024,10 @@ class WorkspaceServerTests(unittest.TestCase):
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_text("utf-8"), original)
 
+        payload = self.workspaces()
+        self.assertTrue(payload["storage"]["albums"]["read_only"])
+        self.assertEqual(payload["storage"]["albums"]["backup"], str(backups[0]))
+
         status, err = self.request(
             "/api/albums",
             "POST",
@@ -1003,11 +1037,21 @@ class WorkspaceServerTests(unittest.TestCase):
         self.assertIn("只读保护", err["error"])
         self.assertEqual(paths.ALBUMS_PATH.read_text("utf-8"), original)
 
+        status, still_bad = self.request("/api/albums/reload", "POST")
+        self.assertEqual(status, 200, still_bad)
+        self.assertTrue(still_bad["read_only"])
+        self.assertTrue(still_bad["backup_path"])
+        self.assertTrue(still_bad["storage"]["albums"]["read_only"])
+        self.assertTrue(Path(still_bad["backup_path"]).is_file())
+
         paths.ALBUMS_PATH.write_text(
             json.dumps({"version": 1, "albums": []}, ensure_ascii=False), "utf-8"
         )
         status, reloaded = self.request("/api/albums/reload", "POST")
         self.assertEqual(status, 200, reloaded)
+        self.assertFalse(reloaded["read_only"])
+        self.assertIsNone(reloaded["backup_path"])
+        self.assertFalse(reloaded["storage"]["albums"]["read_only"])
         status, created = self.request(
             "/api/albums",
             "POST",
@@ -1024,7 +1068,10 @@ class WorkspaceServerTests(unittest.TestCase):
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_text("utf-8"), original)
         self.assertEqual(paths.CONFIG_PATH.read_text("utf-8"), original)
-        self.assertEqual(len(self.workspaces()["workspaces"]), 1)
+        payload = self.workspaces()
+        self.assertEqual(len(payload["workspaces"]), 1)
+        self.assertTrue(payload["storage"]["config"]["read_only"])
+        self.assertEqual(payload["storage"]["config"]["backup"], str(backups[0]))
 
         status, err = self.request(
             "/api/workspaces",
@@ -1112,6 +1159,37 @@ class WorkspaceServerTests(unittest.TestCase):
             headers={"Origin": "http://evil.example"},
         )
         self.assertEqual(status, 403, err)
+
+    def test_maintenance_endpoints_are_local_only_but_album_writes_stay_lan_open(self):
+        ws_a = self.workspaces()["workspaces"][0]["id"]
+        self.images(ws_a)
+        with mock.patch.object(web.Handler, "_client_is_local", return_value=False):
+            status, err = self.request("/api/refresh?ws=" + ws_a, "POST")
+            self.assertEqual(status, 403, err)
+            self.assertIn("仅限本机", err["error"])
+
+            status, err = self.request("/api/cache/clean", "POST")
+            self.assertEqual(status, 403, err)
+            self.assertIn("仅限本机", err["error"])
+
+            status, err = self.request(
+                "/api/workspaces", "POST", {"action": "add", "root": str(self.img_b)}
+            )
+            self.assertEqual(status, 403, err)
+
+            # 相簿与标注是局域网协作功能，保持可用
+            status, created = self.request(
+                "/api/albums",
+                "POST",
+                {"action": "create", "name": "LAN 相簿", "items": []},
+            )
+            self.assertEqual(status, 200, created)
+            status, saved = self.request(
+                f"/api/annotations?ws={ws_a}",
+                "POST",
+                {"name": "a1.png", "rating": 4},
+            )
+            self.assertEqual(status, 200, saved)
 
     def test_unexpected_errors_do_not_leak_details(self):
         ws_a = self.workspaces()["workspaces"][0]["id"]

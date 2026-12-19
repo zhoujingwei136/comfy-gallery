@@ -168,6 +168,16 @@ def save_config() -> None:
             ) from exc
 
 
+def storage_status() -> dict:
+    """返回 config.json 是否处于只读保护以及损坏备份位置。"""
+    with _lock:
+        backup = _config_backup_path
+        return {
+            "read_only": bool(_config_read_only),
+            "backup": str(backup) if backup else None,
+        }
+
+
 def workspace_list() -> dict:
     with _lock:
         return {

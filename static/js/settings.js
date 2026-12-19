@@ -16,6 +16,7 @@ import {
   switchWorkspace,
 } from './workspaces.js';
 import { reloadAlbumsFromDisk } from './albums.js';
+import { applyStorageStatus, reloadOutcome } from './storage.js';
 
 const settingsBtn = $('#settingsBtn');
 const settingsDialog = $('#settingsDialog');
@@ -57,6 +58,7 @@ function syncLocalControls() {
   if (wsReadonlyHint) wsReadonlyHint.classList.toggle('hidden', local);
   if (annotationReloadBox) annotationReloadBox.classList.toggle('hidden', !local);
   if (albumReloadBox) albumReloadBox.classList.toggle('hidden', !local);
+  if (cleanCacheBtn) cleanCacheBtn.classList.toggle('hidden', !local);
 }
 
 function renderWorkspaceList() {
@@ -198,6 +200,10 @@ export function initSettings() {
 
   if (cleanCacheBtn) {
     cleanCacheBtn.addEventListener('click', async () => {
+      if (!state.isLocal) {
+        toast('清理缓存仅限本机访问');
+        return;
+      }
       cleanCacheBtn.disabled = true;
       cleanCacheBtn.textContent = '清理中…';
       try {
@@ -227,9 +233,11 @@ export function initSettings() {
       try {
         const data = await reloadAnnotations();
         state.annotationsEpoch = Number.isInteger(data.epoch) ? data.epoch : state.annotationsEpoch;
+        if (data.storage) applyStorageStatus(data.storage);
         emit('images:reload');
-        if (annotationStatusEl) annotationStatusEl.textContent = `已重新加载，共 ${data.count} 条标注`;
-        toast(`已重新加载标注（${data.count} 条）`);
+        const outcome = reloadOutcome('标注文件', data, `已重新加载，共 ${data.count} 条标注`);
+        if (annotationStatusEl) annotationStatusEl.textContent = outcome.message;
+        toast(outcome.ok ? `已重新加载标注（${data.count} 条）` : '标注文件仍无法读取');
       } catch (err) {
         toast(err.message);
       } finally {
@@ -246,9 +254,11 @@ export function initSettings() {
       reloadAlbumsBtn.textContent = '加载中…';
       try {
         const data = await reloadAlbumsFromDisk();
+        if (data.storage) applyStorageStatus(data.storage);
         const count = Array.isArray(data.albums) ? data.albums.length : state.albums.length;
-        if (albumStatusEl) albumStatusEl.textContent = `已重新加载，共 ${count} 个相簿`;
-        toast(`已重新加载相簿（${count} 个）`);
+        const outcome = reloadOutcome('相簿文件', data, `已重新加载，共 ${count} 个相簿`);
+        if (albumStatusEl) albumStatusEl.textContent = outcome.message;
+        toast(outcome.ok ? `已重新加载相簿（${count} 个）` : '相簿文件仍无法读取');
       } catch (err) {
         toast(err.message);
       } finally {

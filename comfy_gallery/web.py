@@ -107,8 +107,19 @@ class Handler(BaseHTTPRequestHandler):
                 return raw if raw in STATE["workspaces"] else None
             return STATE["active"]
 
+    def _storage_status(self) -> dict:
+        return {
+            "config": workspace.storage_status(),
+            "annotations": annotations.storage_status(),
+            "albums": albums.storage_status(),
+        }
+
     def _workspaces_payload(self) -> dict:
-        return {**workspace.workspace_list(), "is_local": self._client_is_local()}
+        return {
+            **workspace.workspace_list(),
+            "is_local": self._client_is_local(),
+            "storage": self._storage_status(),
+        }
 
     # -- 路由 ------------------------------------------------------------- #
     def do_GET(self):
@@ -178,6 +189,7 @@ class Handler(BaseHTTPRequestHandler):
                         "pil": deps.PIL_OK,
                         "root_exists": Path(root).is_dir(),
                         "dir_mtime_ns": str(index.dir_mtime(root)),
+                        "storage": self._storage_status(),
                     }
                 )
             return self._error("Not found", 404)
@@ -203,10 +215,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not self._client_is_local():
                     return self._error("该操作仅限本机访问", 403)
                 info = albums.reload_albums()
-                return self._json({**albums.list_payload(), **info})
+                return self._json(
+                    {**albums.list_payload(), **info, "storage": self._storage_status()}
+                )
             if path == "/api/albums":
                 return self._json(albums.handle_action(self._body_json()))
             if path == "/api/refresh":
+                if not self._client_is_local():
+                    return self._error("该操作仅限本机访问", 403)
                 # 增量扫描：只解析新增或改动过的文件；顺手清理缓存
                 ws_id = self._ws_id(query)
                 if not ws_id:
@@ -215,6 +231,8 @@ class Handler(BaseHTTPRequestHandler):
                 thumbs.maybe_auto_cleanup(ws_id)
                 return self._json(result)
             if path == "/api/cache/clean":
+                if not self._client_is_local():
+                    return self._error("该操作仅限本机访问", 403)
                 return self._json(thumbs.cleanup_thumbs())
             if path == "/api/annotations":
                 ws_id = self._ws_id(query)
@@ -226,7 +244,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/annotations/reload":
                 if not self._client_is_local():
                     return self._error("该操作仅限本机访问", 403)
-                return self._json(annotations.reload_annotations())
+                info = annotations.reload_annotations()
+                return self._json({**info, "storage": self._storage_status()})
             if path == "/api/reveal":
                 if not self._client_is_local():
                     return self._error("该操作仅限本机访问", 403)

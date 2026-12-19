@@ -136,6 +136,17 @@ def current_epoch() -> int:
         return _annotations_cache["epoch"]
 
 
+def storage_status() -> dict:
+    """返回 annotations.json 是否处于只读保护以及损坏备份位置（首次调用会读取文件）。"""
+    with _annotations_lock:
+        _annotations_data_locked()
+        backup = _annotations_cache.get("backup_path")
+        return {
+            "read_only": bool(_annotations_cache.get("read_only")),
+            "backup": str(backup) if backup else None,
+        }
+
+
 def flush_annotations() -> None:
     """把内存中的标注写回文件；多次连续修改会合并，最多延迟约 1 秒。"""
     global _flush_error_logged
@@ -189,6 +200,8 @@ def reload_annotations() -> dict:
                 "roots": len(roots),
                 "count": count,
                 "epoch": _annotations_cache["epoch"],
+                "read_only": bool(read_only),
+                "backup_path": str(backup_path) if backup_path else None,
             }
 
 

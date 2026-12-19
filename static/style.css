@@ -1001,6 +1001,9 @@ body.compare-mode .tile-fav-btn { opacity: 0 !important; pointer-events: none !i
   gap: 10px;
 }
 .banner button { margin-left: auto; }
+.banner-storage { align-items: flex-start; flex-wrap: wrap; }
+.banner-lines { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.banner-lines code { overflow-wrap: anywhere; }
 
 /* ----------------------------- 查看器 ----------------------------- */
 .viewer {

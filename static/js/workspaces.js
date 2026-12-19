@@ -4,6 +4,7 @@ import { state, emit, on, savePref } from './state.js';
 import { fetchWorkspaces } from './api.js';
 import { syncURL } from './url.js';
 import { loadImages, showBannerError } from './data.js';
+import { applyStorageStatus } from './storage.js';
 
 const LIST_REFRESH_MIN_INTERVAL = 5000;
 
@@ -55,6 +56,7 @@ export async function switchWorkspace(id) {
 }
 
 export async function applyWorkspacePayload(data, { reloadOnChange = true } = {}) {
+  if (data.storage) applyStorageStatus(data.storage);
   const workspaces = Array.isArray(data.workspaces) ? data.workspaces : [];
   const beforeNames = new Map(state.workspaces.map((item) => [item.id, item.name]));
   const beforeList = JSON.stringify(state.workspaces.map((item) => [item.id, item.name]));
@@ -109,6 +111,7 @@ export async function initWorkspaces() {
       data.active || '',
       data.is_local,
     );
+    if (data.storage) applyStorageStatus(data.storage);
     emit('workspaces:updated');
   } catch {
     /* 服务不可达时由 loadImages 统一提示 */

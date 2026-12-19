@@ -57,6 +57,8 @@
 - [x] ✅ **POST 接口防护**：所有 POST 校验 `Origin` 与 `Host` 同源（无 Origin 的脚本请求放行）；JSON body 接口要求 `Content-Type: application/json`。
 - [x] ✅ **500 响应脱敏**：未捕获异常记录完整堆栈到日志，客户端只返回通用「服务器内部错误」。
 - [x] ✅ **写操作复用索引**：批量标注保存和相簿成员校验不再触发全目录扫描；仅从未扫描过的工作区补扫一次（`index.ensure_scanned`）。
+- [x] ✅ **只读状态可见与重新加载反馈**：`/api/workspaces` 与 `/api/status` 返回 `storage`（config/annotations/albums 的只读与备份路径），顶部常驻横幅提示；重新加载仍失败时返回并提示 `read_only` / `backup_path`，不再静默成功。
+- [x] ✅ **维护接口权限收敛**：`POST /api/cache/clean` 与 `POST /api/refresh` 改为仅本机（局域网隐藏对应按钮）；`POST /api/albums` 与标注保存按设计保留局域网可用，并在 README/DETAILS 明确说明。
 
 ---
 
@@ -220,7 +222,8 @@
 
 | 日期 | 分支 / 提交 | 内容 |
 | --- | --- | --- |
-| 2026-12-19 | `feat/albums-multiselect`（当前工作区） | 数据文件损坏保护、配置写失败回滚、POST 同源/Content-Type 校验、500 脱敏、写操作复用索引 |
+| 2026-12-19 | `feat/albums-multiselect`（当前工作区） | 只读保护横幅与重新加载失败提示、维护接口仅本机（cache/clean、refresh）、相簿/标注局域网边界文档化 |
+| 2026-12-19 | `feat/albums-multiselect` `fee44e4` | 数据文件损坏保护、配置写失败回滚、POST 同源/Content-Type 校验、500 脱敏、写操作复用索引 |
 | 2026-12-18 | `feat/albums-multiselect` `1a71a47` | 核心解析测试、`web.py` 服务层抽离、统一视图负载、扫描新鲜度、路径规范化、多宽度缩略图清理、初始化隔离、CI |
 | 2026-12-18 | `feat/albums-multiselect` `2e7babc` | 分支文档拆分：README + DETAILS |
 | 2026-12-15 | `feat/albums-multiselect` `79f9da9` | 相簿、多选批量整理、批量标注接口、跨视图图片标识 |
