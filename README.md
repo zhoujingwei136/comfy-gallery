@@ -241,5 +241,5 @@ name:sample_001 steps:20 cfg<10
 
 ## 📚 更多文档
 
-详细功能说明、数据格式、后端架构、前端模块、API 与测试等内容见
-[DETAILS.md](./DETAILS.md)。
+- [DETAILS.md](./DETAILS.md)：详细功能说明、数据格式、后端架构、前端模块、API 与测试。
+- [ROADMAP.md](./ROADMAP.md)：后续改进计划、优先级、完成记录与新增功能接入参考。

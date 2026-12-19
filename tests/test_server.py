@@ -81,6 +81,8 @@ class WorkspaceServerTests(unittest.TestCase):
             "data": annotations._annotations_cache["data"],
             "dirty": annotations._annotations_cache["dirty"],
             "epoch": annotations._annotations_cache["epoch"],
+            "read_only": annotations._annotations_cache.get("read_only", False),
+            "backup_path": annotations._annotations_cache.get("backup_path"),
         }
         annotations._annotations_cache.update(
             {
@@ -88,15 +90,25 @@ class WorkspaceServerTests(unittest.TestCase):
                 "data": {"version": 1, "roots": {}},
                 "dirty": False,
                 "epoch": 0,
+                "read_only": False,
+                "backup_path": None,
             }
         )
         self._saved_albums = {
             "loaded": albums._albums_cache["loaded"],
             "dirty": albums._albums_cache.get("dirty", False),
+            "read_only": albums._albums_cache.get("read_only", False),
+            "backup_path": albums._albums_cache.get("backup_path"),
             "data": albums._albums_cache["data"],
         }
         albums._albums_cache.update(
-            {"loaded": False, "dirty": False, "data": {"version": 1, "albums": []}}
+            {
+                "loaded": False,
+                "dirty": False,
+                "read_only": False,
+                "backup_path": None,
+                "data": {"version": 1, "albums": []},
+            }
         )
         state.STATE.update(
             {
@@ -139,14 +151,14 @@ class WorkspaceServerTests(unittest.TestCase):
         self.tmpdir.cleanup()
 
     # -- 测试工具 --------------------------------------------------------- #
-    def request(self, path, method="GET", body=None):
+    def request(self, path, method="GET", body=None, headers=None):
         url = f"http://127.0.0.1:{self.port}{path}"
         data = None
-        headers = {}
+        req_headers = dict(headers or {})
         if body is not None:
             data = json.dumps(body).encode("utf-8")
-            headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            req_headers.setdefault("Content-Type", "application/json")
+        req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=10) as res:
                 return res.status, json.loads(res.read().decode("utf-8"))
@@ -929,6 +941,234 @@ class WorkspaceServerTests(unittest.TestCase):
             self.assertTrue(annotations._annotations_cache["dirty"])
         finally:
             paths.ANNOTATIONS_PATH.rmdir()
+
+
+    def test_corrupt_annotations_backs_up_and_enters_read_only(self):
+        ws_a = self.workspaces()["workspaces"][0]["id"]
+        original = "{ not valid json"
+        paths.ANNOTATIONS_PATH.write_text(original, "utf-8")
+        data = self.images(ws_a)
+        self.assertEqual(data["images"][0]["favorite"], False)
+        backups = sorted(self.base.glob("annotations.json.corrupt-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text("utf-8"), original)
+        self.assertEqual(paths.ANNOTATIONS_PATH.read_text("utf-8"), original)
+
+        status, err = self.request(
+            f"/api/annotations?ws={ws_a}",
+            "POST",
+            {"name": "a1.png", "rating": 5},
+        )
+        self.assertEqual(status, 500, err)
+        self.assertIn("只读保护", err["error"])
+        status, err = self.request(
+            "/api/annotations/batch",
+            "POST",
+            {"items": [{"ws": ws_a, "name": "a1.png", "rating": 5}]},
+        )
+        self.assertEqual(status, 500, err)
+        self.assertIn("只读保护", err["error"])
+        self.assertEqual(paths.ANNOTATIONS_PATH.read_text("utf-8"), original)
+
+        # 手动修复文件后重新加载，恢复正常写入
+        paths.ANNOTATIONS_PATH.write_text(
+            json.dumps({"version": 1, "roots": {}}, ensure_ascii=False), "utf-8"
+        )
+        status, reloaded = self.request("/api/annotations/reload", "POST")
+        self.assertEqual(status, 200, reloaded)
+        status, saved = self.request(
+            f"/api/annotations?ws={ws_a}",
+            "POST",
+            {"name": "a1.png", "rating": 5},
+        )
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(self.image_entry(ws_a, "a1.png")["rating"], 5)
+
+    def test_corrupt_albums_backs_up_and_enters_read_only(self):
+        original = '{"albums": [broken'
+        paths.ALBUMS_PATH.write_text(original, "utf-8")
+        status, listing = self.request("/api/albums")
+        self.assertEqual(status, 200, listing)
+        self.assertEqual(listing["albums"], [])
+        backups = sorted(self.base.glob("albums.json.corrupt-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text("utf-8"), original)
+
+        status, err = self.request(
+            "/api/albums",
+            "POST",
+            {"action": "create", "name": "新相簿", "items": []},
+        )
+        self.assertEqual(status, 500, err)
+        self.assertIn("只读保护", err["error"])
+        self.assertEqual(paths.ALBUMS_PATH.read_text("utf-8"), original)
+
+        paths.ALBUMS_PATH.write_text(
+            json.dumps({"version": 1, "albums": []}, ensure_ascii=False), "utf-8"
+        )
+        status, reloaded = self.request("/api/albums/reload", "POST")
+        self.assertEqual(status, 200, reloaded)
+        status, created = self.request(
+            "/api/albums",
+            "POST",
+            {"action": "create", "name": "新相簿", "items": []},
+        )
+        self.assertEqual(status, 200, created)
+        self.assertEqual(created["album"]["name"], "新相簿")
+
+    def test_corrupt_config_backs_up_and_blocks_workspace_writes(self):
+        original = "{ broken config"
+        paths.CONFIG_PATH.write_text(original, "utf-8")
+        workspace.load_config()
+        backups = sorted(self.base.glob("config.json.corrupt-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text("utf-8"), original)
+        self.assertEqual(paths.CONFIG_PATH.read_text("utf-8"), original)
+        self.assertEqual(len(self.workspaces()["workspaces"]), 1)
+
+        status, err = self.request(
+            "/api/workspaces",
+            "POST",
+            {"action": "add", "root": str(self.img_b), "name": "B"},
+        )
+        self.assertEqual(status, 500, err)
+        self.assertIn("只读保护", err["error"])
+        self.assertEqual(paths.CONFIG_PATH.read_text("utf-8"), original)
+        self.assertEqual(len(self.workspaces()["workspaces"]), 1)
+
+        # 修复文件并重新加载配置后恢复正常
+        paths.CONFIG_PATH.write_text(
+            json.dumps({"root": str(self.img_a)}, ensure_ascii=False), "utf-8"
+        )
+        workspace.load_config()
+        status, added = self.request(
+            "/api/workspaces",
+            "POST",
+            {"action": "add", "root": str(self.img_b), "name": "B"},
+        )
+        self.assertEqual(status, 200, added)
+        self.assertEqual(len(added["workspaces"]), 2)
+
+    def test_config_write_failure_rolls_back_workspace_changes(self):
+        ws_a = self.workspaces()["workspaces"][0]["id"]
+        original_name = self.workspaces()["workspaces"][0]["name"]
+        paths.CONFIG_PATH.unlink()
+        paths.CONFIG_PATH.mkdir()
+        try:
+            status, err = self.request(
+                "/api/workspaces",
+                "POST",
+                {"action": "add", "root": str(self.img_b), "name": "B"},
+            )
+            self.assertEqual(status, 500, err)
+            self.assertIn("保存 config.json 失败", err["error"])
+            self.assertEqual(len(self.workspaces()["workspaces"]), 1)
+
+            status, err = self.request(
+                "/api/workspaces",
+                "POST",
+                {"action": "rename", "id": ws_a, "name": "新名称"},
+            )
+            self.assertEqual(status, 500, err)
+            self.assertEqual(self.workspaces()["workspaces"][0]["name"], original_name)
+        finally:
+            paths.CONFIG_PATH.rmdir()
+
+    def test_post_rejects_cross_origin_and_non_json_content_type(self):
+        status, err = self.request(
+            "/api/albums",
+            "POST",
+            {"action": "delete", "id": "al_missing"},
+            headers={"Origin": "http://evil.example"},
+        )
+        self.assertEqual(status, 403, err)
+        self.assertIn("禁止跨站请求", err["error"])
+
+        host = f"127.0.0.1:{self.port}"
+        status, err = self.request(
+            "/api/albums",
+            "POST",
+            {"action": "rename", "id": "al_missing", "name": "x"},
+            headers={"Origin": f"http://{host}"},
+        )
+        self.assertEqual(status, 400, err)
+        self.assertIn("相簿不存在", err["error"])
+
+        status, err = self.request(
+            "/api/albums",
+            "POST",
+            {"action": "delete", "id": "al_missing"},
+            headers={"Content-Type": "text/plain"},
+        )
+        self.assertEqual(status, 415, err)
+        self.assertIn("Content-Type", err["error"])
+
+        status, err = self.request("/api/albums", "POST")
+        self.assertEqual(status, 415, err)
+
+        status, err = self.request(
+            "/api/refresh",
+            "POST",
+            headers={"Origin": "http://evil.example"},
+        )
+        self.assertEqual(status, 403, err)
+
+    def test_unexpected_errors_do_not_leak_details(self):
+        ws_a = self.workspaces()["workspaces"][0]["id"]
+        original = web.views.workspace_payload
+
+        def boom(_ws_id):
+            raise RuntimeError("secret-detail-must-not-leak")
+
+        web.views.workspace_payload = boom
+        try:
+            with self.assertLogs("comfy_gallery.web", level="ERROR"):
+                status, err = self.request(f"/api/images?ws={ws_a}")
+        finally:
+            web.views.workspace_payload = original
+        self.assertEqual(status, 500, err)
+        self.assertEqual(err["error"], "服务器内部错误")
+        self.assertNotIn("secret-detail", json.dumps(err, ensure_ascii=False))
+
+    def test_annotation_and_album_item_checks_reuse_existing_index(self):
+        ws_a = self.workspaces()["workspaces"][0]["id"]
+        self.images(ws_a)
+        rt = index.runtime(ws_a)
+        old_stamp = time.time() - 3600
+        with rt["lock"]:
+            rt["last_scan"] = old_stamp
+
+        status, saved = self.request(
+            "/api/annotations/batch",
+            "POST",
+            {"items": [{"ws": ws_a, "name": "a1.png", "rating": 4}]},
+        )
+        self.assertEqual(status, 200, saved)
+        with rt["lock"]:
+            self.assertEqual(rt["last_scan"], old_stamp)
+
+        status, created = self.request(
+            "/api/albums",
+            "POST",
+            {"action": "create", "name": "空相簿", "items": []},
+        )
+        self.assertEqual(status, 200, created)
+        album_id = created["album"]["id"]
+        with rt["lock"]:
+            rt["last_scan"] = old_stamp
+        status, added = self.request(
+            "/api/albums",
+            "POST",
+            {
+                "action": "add_items",
+                "id": album_id,
+                "items": [{"ws": ws_a, "name": "a1.png"}],
+            },
+        )
+        self.assertEqual(status, 200, added)
+        self.assertEqual(added["added"], 1)
+        with rt["lock"]:
+            self.assertEqual(rt["last_scan"], old_stamp)
 
     def test_scanning_one_workspace_does_not_block_another(self):
         ws_a = self.workspaces()["workspaces"][0]["id"]

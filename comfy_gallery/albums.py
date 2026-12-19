@@ -9,6 +9,7 @@ import os
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from . import annotations, index, paths, util, workspace
 
@@ -19,6 +20,8 @@ _albums_lock = threading.RLock()
 _albums_cache = {
     "loaded": False,
     "dirty": False,
+    "read_only": False,
+    "backup_path": None,
     "data": {"version": 1, "albums": []},
 }
 
@@ -36,11 +39,32 @@ class AlbumError(Exception):
         self.status = status
 
 
-def _read_file() -> tuple[dict, bool]:
+def _read_file() -> tuple[dict, bool, bool, Path | None]:
+    """读取相簿文件；损坏或不可读时备份原文件并返回只读保护标记。"""
+    read_only = False
+    backup_path = None
+    text = None
     try:
-        raw = json.loads(paths.ALBUMS_PATH.read_text("utf-8"))
-    except Exception:
+        text = paths.ALBUMS_PATH.read_text("utf-8")
+    except FileNotFoundError:
+        text = None
+    except OSError as exc:
+        backup_path = util.backup_corrupt_file(paths.ALBUMS_PATH)
+        logger.error("读取相簿文件失败：%s（备份：%s）", exc, backup_path)
+        read_only = True
+    if text is None:
         raw = {}
+    else:
+        try:
+            raw = json.loads(text)
+        except (ValueError, TypeError) as exc:
+            backup_path = util.backup_corrupt_file(paths.ALBUMS_PATH)
+            logger.error("解析相簿文件失败：%s（备份：%s）", exc, backup_path)
+            read_only = True
+            raw = {}
+    if read_only:
+        return {"version": 1, "albums": []}, False, True, backup_path
+
     albums = raw.get("albums") if isinstance(raw, dict) else None
     if not isinstance(albums, list):
         albums = []
@@ -92,17 +116,27 @@ def _read_file() -> tuple[dict, bool]:
                 "items": items,
             }
         )
-    return {"version": 1, "albums": cleaned}, migrated
+    return {"version": 1, "albums": cleaned}, migrated, False, None
 
 
 def _data_locked() -> dict:
     if not _albums_cache["loaded"]:
-        data, migrated = _read_file()
+        data, migrated, read_only, backup_path = _read_file()
         _albums_cache["data"] = data
         _albums_cache["loaded"] = True
-        if migrated:
-            _albums_cache["dirty"] = True
+        _albums_cache["dirty"] = bool(migrated)
+        _albums_cache["read_only"] = read_only
+        _albums_cache["backup_path"] = backup_path
     return _albums_cache["data"]
+
+
+def _ensure_writable_locked() -> dict:
+    data = _data_locked()
+    if _albums_cache.get("read_only"):
+        raise util.ReadOnlyStorageError(
+            paths.ALBUMS_PATH, _albums_cache.get("backup_path")
+        )
+    return data
 
 
 def _save_locked(log_error: bool = True) -> None:
@@ -140,6 +174,8 @@ def flush_albums() -> None:
     """把因路径规范化迁移而变脏的相簿缓存写回磁盘。"""
     global _albums_flush_error_logged
     with _albums_lock:
+        if _albums_cache.get("read_only"):
+            return
         if not _albums_cache.get("loaded") or not _albums_cache.get("dirty"):
             return
         try:
@@ -238,10 +274,12 @@ def get_album(album_id: str) -> dict | None:
 def reload_albums() -> dict:
     """从磁盘重新读取相簿文件，覆盖内存缓存。"""
     with _albums_lock:
-        data, migrated = _read_file()
+        data, migrated, read_only, backup_path = _read_file()
         _albums_cache["data"] = data
         _albums_cache["loaded"] = True
-        _albums_cache["dirty"] = migrated
+        _albums_cache["dirty"] = bool(migrated)
+        _albums_cache["read_only"] = read_only
+        _albums_cache["backup_path"] = backup_path
         albums_list = data["albums"]
         return {
             "ok": True,
@@ -252,7 +290,7 @@ def reload_albums() -> dict:
 
 def create_album(name: str, items=None) -> tuple[dict | None, str | None]:
     with _albums_lock:
-        data = _data_locked()
+        data = _ensure_writable_locked()
         before = copy.deepcopy(data)
         album_id = _new_album_id()
         existing_ids = {album["id"] for album in data["albums"]}
@@ -279,7 +317,7 @@ def rename_album(album_id: str, name: str) -> tuple[dict | None, str | None]:
     if not name:
         return None, "名称不能为空"
     with _albums_lock:
-        data = _data_locked()
+        data = _ensure_writable_locked()
         album = _find_locked(album_id)
         if not album:
             return None, "相簿不存在"
@@ -292,7 +330,7 @@ def rename_album(album_id: str, name: str) -> tuple[dict | None, str | None]:
 
 def delete_album(album_id: str) -> tuple[dict | None, str | None]:
     with _albums_lock:
-        data = _data_locked()
+        data = _ensure_writable_locked()
         album = _find_locked(album_id)
         if not album:
             return None, "相簿不存在"
@@ -305,7 +343,7 @@ def delete_album(album_id: str) -> tuple[dict | None, str | None]:
 def add_items(album_id: str, items) -> tuple[dict | None, int, str | None]:
     normalized = _normalize_items(items)
     with _albums_lock:
-        data = _data_locked()
+        data = _ensure_writable_locked()
         album = _find_locked(album_id)
         if not album:
             return None, 0, "相簿不存在"
@@ -332,7 +370,7 @@ def remove_items(album_id: str, items) -> tuple[dict | None, int, str | None]:
         for item in _normalize_items(items)
     }
     with _albums_lock:
-        data = _data_locked()
+        data = _ensure_writable_locked()
         album = _find_locked(album_id)
         if not album:
             return None, 0, "相簿不存在"
@@ -362,6 +400,7 @@ def resolve_item_refs(raw_items, require_exists: bool = True):
     ws_roots = {ws["id"]: ws["root"] for ws in ws_list}
     resolved = []
     seen = set()
+    checked_workspaces = set()
     for raw in raw_items:
         if not isinstance(raw, dict):
             continue
@@ -373,7 +412,9 @@ def resolve_item_refs(raw_items, require_exists: bool = True):
         if root is None:
             return None, "工作区不存在"
         if require_exists:
-            index.ensure_fresh(ws_id)
+            if ws_id not in checked_workspaces:
+                index.ensure_scanned(ws_id)
+                checked_workspaces.add(ws_id)
             if not index.entry_for(ws_id, name):
                 return None, f"图片不存在：{name}"
         key = (root, name)

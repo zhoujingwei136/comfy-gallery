@@ -224,6 +224,26 @@ def scan(ws_id: str, force: bool = False) -> dict:
         return _scan_locked(ws_id, rt, force=force)
 
 
+def ensure_scanned(ws_id: str) -> dict | None:
+    """仅在某个工作区从未扫描过时补一次扫描；已有索引直接复用。
+
+    用于标注保存、相簿成员校验等写操作校验图片是否存在，避免高频触发全目录扫描。
+    """
+    rt = runtime(ws_id)
+    root = workspace.ws_root(ws_id)
+    with rt["lock"]:
+        scanned = bool(rt.get("last_scan"))
+        if scanned:
+            return {
+                "ws": ws_id,
+                "root": root,
+                "exists": Path(root).is_dir(),
+                "count": len(rt["entries"]),
+                "skipped": True,
+            }
+    return scan(ws_id)
+
+
 def ensure_fresh(ws_id: str, max_age: float | None = None) -> dict:
     """短时间内复用最近一次扫描结果，避免频繁全目录 os.walk。
 

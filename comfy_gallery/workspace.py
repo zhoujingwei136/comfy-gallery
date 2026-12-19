@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import uuid
@@ -9,6 +10,10 @@ from pathlib import Path
 
 from . import migrations, paths, util
 from .state import LOCK as _lock, STATE
+
+logger = logging.getLogger(__name__)
+_config_read_only = False
+_config_backup_path = None
 
 
 def _new_ws_id() -> str:
@@ -37,10 +42,30 @@ def _unique_ws_name(base: str, exclude_id: str | None = None) -> str:
 
 
 def load_config() -> None:
+    global _config_read_only, _config_backup_path
+    read_only = False
+    backup_path = None
+    text = None
     try:
-        cfg = json.loads(paths.CONFIG_PATH.read_text("utf-8"))
-    except Exception:
+        text = paths.CONFIG_PATH.read_text("utf-8")
+    except FileNotFoundError:
+        text = None
+    except OSError as exc:
+        backup_path = util.backup_corrupt_file(paths.CONFIG_PATH)
+        logger.error("读取配置文件失败：%s（备份：%s）", exc, backup_path)
+        read_only = True
+    if text is None:
         cfg = {}
+    else:
+        try:
+            cfg = json.loads(text)
+        except (ValueError, TypeError) as exc:
+            backup_path = util.backup_corrupt_file(paths.CONFIG_PATH)
+            logger.error("解析配置文件失败：%s（备份：%s）", exc, backup_path)
+            read_only = True
+            cfg = {}
+    _config_read_only = read_only
+    _config_backup_path = backup_path
 
     workspaces: list[dict] = []
     active = ""
@@ -105,15 +130,20 @@ def load_config() -> None:
         STATE["order"] = [w["id"] for w in workspaces]
         STATE["active"] = active
         STATE["runtimes"] = {}
-    if needs_save:
-        save_config()
-    if legacy:
+    if needs_save and not read_only:
+        try:
+            save_config()
+        except (util.StorageWriteError, util.ReadOnlyStorageError) as exc:
+            logger.error("初始化保存配置失败：%s", exc)
+    if legacy and not read_only:
         migrations.migrate_legacy_index(active)
         migrations.migrate_legacy_thumbs(active)
 
 
 def save_config() -> None:
     with _lock:
+        if _config_read_only:
+            raise util.ReadOnlyStorageError(paths.CONFIG_PATH, _config_backup_path)
         data = {
             "version": 2,
             "active": STATE["active"],
@@ -127,11 +157,15 @@ def save_config() -> None:
         try:
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
             tmp.replace(paths.CONFIG_PATH)
-        except OSError:
+        except OSError as exc:
             try:
                 tmp.unlink()
             except OSError:
                 pass
+            logger.error("保存配置失败：%s", exc)
+            raise util.StorageWriteError(
+                "保存 config.json 失败，请检查磁盘权限或剩余空间"
+            ) from exc
 
 
 def workspace_list() -> dict:
@@ -177,11 +211,21 @@ def add_workspace(root: str, name: str = "") -> tuple[dict | None, str | None]:
             wid = _new_ws_id()
         ws_name = _unique_ws_name(str(name or "").strip() or _default_ws_name(root))
         ws = {"id": wid, "name": ws_name, "root": root}
+        prev_order = list(STATE["order"])
+        prev_active = STATE["active"]
         STATE["workspaces"][wid] = ws
         STATE["order"].append(wid)
         STATE["active"] = wid
         STATE["runtimes"].pop(wid, None)
-    save_config()
+    try:
+        save_config()
+    except (util.StorageWriteError, util.ReadOnlyStorageError) as exc:
+        with _lock:
+            STATE["workspaces"].pop(wid, None)
+            STATE["order"] = prev_order
+            STATE["active"] = prev_active
+            STATE["runtimes"].pop(wid, None)
+        raise
     return ws, None
 
 
@@ -193,9 +237,15 @@ def rename_workspace(ws_id: str, name: str) -> tuple[dict | None, str | None]:
         ws = STATE["workspaces"].get(ws_id)
         if not ws:
             return None, "工作区不存在"
+        old_name = ws["name"]
         ws["name"] = _unique_ws_name(name, exclude_id=ws_id)
         result = dict(ws)
-    save_config()
+    try:
+        save_config()
+    except (util.StorageWriteError, util.ReadOnlyStorageError) as exc:
+        with _lock:
+            ws["name"] = old_name
+        raise
     return result, None
 
 
@@ -205,13 +255,24 @@ def remove_workspace(ws_id: str) -> tuple[dict | None, str | None]:
             return None, "工作区不存在"
         if len(STATE["workspaces"]) <= 1:
             return None, "至少保留一个工作区"
+        prev_ws = STATE["workspaces"][ws_id]
+        prev_order = list(STATE["order"])
+        prev_active = STATE["active"]
         STATE["workspaces"].pop(ws_id)
         STATE["order"] = [wid for wid in STATE["order"] if wid != ws_id]
-        STATE["runtimes"].pop(ws_id, None)
         if STATE["active"] == ws_id:
             STATE["active"] = STATE["order"][0]
         payload = workspace_list()
-    save_config()
+    try:
+        save_config()
+    except (util.StorageWriteError, util.ReadOnlyStorageError) as exc:
+        with _lock:
+            STATE["workspaces"][ws_id] = prev_ws
+            STATE["order"] = prev_order
+            STATE["active"] = prev_active
+        raise
+    with _lock:
+        STATE["runtimes"].pop(ws_id, None)
     try:
         paths.index_file(ws_id).unlink()
     except (OSError, ValueError):

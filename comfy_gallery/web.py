@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import mimetypes
 import os
 import shutil
@@ -10,8 +11,18 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from . import albums, annotations, deps, index, paths, png, thumbs, views, workspace
+from . import albums, annotations, deps, index, paths, png, thumbs, util, views, workspace
 from .state import LOCK as _lock, STATE
+
+logger = logging.getLogger(__name__)
+
+_JSON_POST_PATHS = {
+    "/api/workspaces",
+    "/api/albums",
+    "/api/annotations",
+    "/api/annotations/batch",
+    "/api/reveal",
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -64,6 +75,26 @@ class Handler(BaseHTTPRequestHandler):
             return json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return {}
+
+    def _origin_allowed(self) -> bool:
+        """拒绝浏览器跨站 POST；命令行/测试不带 Origin 时放行。"""
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        host = (self.headers.get("Host") or "").strip().lower()
+        if not host:
+            return False
+        try:
+            parsed = urllib.parse.urlparse(origin)
+        except ValueError:
+            return False
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return False
+        return parsed.netloc.lower() == host
+
+    def _content_type_is_json(self) -> bool:
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        return ctype == "application/json"
 
     def _ws_id(self, query, body=None) -> str | None:
         """解析请求所属工作区；未带 ws 参数时使用默认工作区。"""
@@ -150,14 +181,19 @@ class Handler(BaseHTTPRequestHandler):
                     }
                 )
             return self._error("Not found", 404)
-        except Exception as exc:  # pragma: no cover
-            return self._error(f"服务器错误：{exc}", 500)
+        except Exception:  # pragma: no cover
+            logger.exception("GET %s 处理失败", path)
+            return self._error("服务器内部错误", 500)
 
     do_HEAD = do_GET
 
     def do_POST(self):
         parsed, query = self._query()
         path = parsed.path
+        if not self._origin_allowed():
+            return self._error("禁止跨站请求", 403)
+        if path in _JSON_POST_PATHS and not self._content_type_is_json():
+            return self._error("Content-Type 必须是 application/json", 415)
         try:
             if path == "/api/workspaces":
                 if not self._client_is_local():
@@ -202,6 +238,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._error("Not found", 404)
         except albums.AlbumsWriteError as exc:
             return self._error(str(exc), 500)
+        except util.ReadOnlyStorageError as exc:
+            return self._error(exc.message, 500)
+        except util.StorageWriteError as exc:
+            return self._error(exc.message, 500)
         except albums.AlbumError as exc:
             return self._error(exc.message, exc.status)
         except annotations.BatchError as exc:
@@ -209,8 +249,9 @@ class Handler(BaseHTTPRequestHandler):
             if exc.epoch is not None:
                 payload["epoch"] = exc.epoch
             return self._json(payload, exc.status)
-        except Exception as exc:  # pragma: no cover
-            return self._error(f"服务器错误：{exc}", 500)
+        except Exception:  # pragma: no cover
+            logger.exception("POST %s 处理失败", path)
+            return self._error("服务器内部错误", 500)
 
     # -- 静态文件 --------------------------------------------------------- #
     def _serve_static(self, rel: str):

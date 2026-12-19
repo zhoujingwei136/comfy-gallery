@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import threading
+from pathlib import Path
 
 from . import index, paths, util, workspace
 
@@ -18,6 +19,8 @@ _annotations_cache = {
     "data": {"version": 1, "roots": {}},
     "dirty": False,
     "epoch": 0,
+    "read_only": False,
+    "backup_path": None,
 }
 
 
@@ -35,16 +38,36 @@ class BatchError(Exception):
         self.epoch = epoch
 
 
-def _read_annotations_file() -> tuple[dict, bool]:
+def _read_annotations_file() -> tuple[dict, bool, bool, Path | None]:
     """读取标注文件，并把 roots key 规范化为唯一的绝对真实路径。
 
-    返回 ``(data, migrated)``；``migrated`` 表示旧路径写法被规范化，调用方
-    可以把数据标记为 dirty，在下一次落盘时写回规范化后的路径。
+    返回 ``(data, migrated, read_only, backup_path)``。文件不存在视为空数据；
+    读取或 JSON 解析失败时备份原文件并返回只读保护标记，避免后续写入覆盖损坏数据。
     """
+    read_only = False
+    backup_path = None
+    text = None
     try:
-        raw = json.loads(paths.ANNOTATIONS_PATH.read_text("utf-8"))
-    except Exception:
+        text = paths.ANNOTATIONS_PATH.read_text("utf-8")
+    except FileNotFoundError:
+        text = None
+    except OSError as exc:
+        backup_path = util.backup_corrupt_file(paths.ANNOTATIONS_PATH)
+        logger.error("读取标注文件失败：%s（备份：%s）", exc, backup_path)
+        read_only = True
+    if text is None:
         raw = {}
+    else:
+        try:
+            raw = json.loads(text)
+        except (ValueError, TypeError) as exc:
+            backup_path = util.backup_corrupt_file(paths.ANNOTATIONS_PATH)
+            logger.error("解析标注文件失败：%s（备份：%s）", exc, backup_path)
+            read_only = True
+            raw = {}
+    if read_only:
+        return {"version": 1, "roots": {}}, False, True, backup_path
+
     roots = raw.get("roots") if isinstance(raw, dict) else None
     if not isinstance(roots, dict):
         roots = {}
@@ -63,16 +86,17 @@ def _read_annotations_file() -> tuple[dict, bool]:
                 changed = True
                 continue
             dest[name] = ann
-    return {"version": 1, "roots": normalized}, changed
+    return {"version": 1, "roots": normalized}, changed, False, None
 
 
 def _annotations_data_locked() -> dict:
     if not _annotations_cache["loaded"]:
-        data, migrated = _read_annotations_file()
+        data, migrated, read_only, backup_path = _read_annotations_file()
         _annotations_cache["data"] = data
         _annotations_cache["loaded"] = True
-        if migrated:
-            _annotations_cache["dirty"] = True
+        _annotations_cache["dirty"] = bool(migrated)
+        _annotations_cache["read_only"] = read_only
+        _annotations_cache["backup_path"] = backup_path
     return _annotations_cache["data"]
 
 
@@ -117,6 +141,8 @@ def flush_annotations() -> None:
     global _flush_error_logged
     with _annotations_flush_lock:
         with _annotations_lock:
+            if _annotations_cache.get("read_only"):
+                return
             if not _annotations_cache["loaded"] or not _annotations_cache["dirty"]:
                 return
             text = json.dumps(_annotations_cache["data"], ensure_ascii=False, indent=2)
@@ -145,10 +171,12 @@ def reload_annotations() -> dict:
     """从磁盘重新读取标注；尚未写入的内存改动会被丢弃。"""
     with _annotations_flush_lock:
         with _annotations_lock:
-            data, migrated = _read_annotations_file()
+            data, migrated, read_only, backup_path = _read_annotations_file()
             _annotations_cache["data"] = data
             _annotations_cache["loaded"] = True
-            _annotations_cache["dirty"] = migrated
+            _annotations_cache["dirty"] = bool(migrated)
+            _annotations_cache["read_only"] = read_only
+            _annotations_cache["backup_path"] = backup_path
             _annotations_cache["epoch"] += 1
             roots = data["roots"]
             count = sum(
@@ -200,9 +228,13 @@ def normalize_annotation(raw) -> dict | None:
 def set_annotation(root: str, name: str, raw, expected_epoch: int | None = None) -> dict | None:
     annotation = normalize_annotation(raw)
     with _annotations_lock:
+        data = _annotations_data_locked()
+        if _annotations_cache.get("read_only"):
+            raise util.ReadOnlyStorageError(
+                paths.ANNOTATIONS_PATH, _annotations_cache.get("backup_path")
+            )
         if expected_epoch is not None and expected_epoch != _annotations_cache["epoch"]:
             raise AnnotationsReloaded()
-        data = _annotations_data_locked()
         root_map = data["roots"].get(root)
         if not isinstance(root_map, dict):
             root_map = {}
@@ -231,11 +263,15 @@ def set_annotations_batch(
         for root, name, raw in entries
     ]
     with _annotations_lock:
+        data = _annotations_data_locked()
+        if _annotations_cache.get("read_only"):
+            raise util.ReadOnlyStorageError(
+                paths.ANNOTATIONS_PATH, _annotations_cache.get("backup_path")
+            )
         if expected_epoch is not None and expected_epoch != _annotations_cache["epoch"]:
             raise AnnotationsReloaded()
         if not prepared:
             return []
-        data = _annotations_data_locked()
         result: list[dict | None] = []
         for root, name, annotation in prepared:
             root_map = data["roots"].get(root)
@@ -281,7 +317,7 @@ def save_batch(body) -> dict:
             raise BatchError("工作区不存在")
         rt = runtimes.get(ws_id)
         if rt is None:
-            index.ensure_fresh(ws_id)
+            index.ensure_scanned(ws_id)
             rt = index.runtime(ws_id)
             runtimes[ws_id] = rt
         with rt["lock"]:

@@ -5,3 +5,6 @@ __pycache__/
 config.json
 annotations.json
 albums.json
+config.json.*
+annotations.json.*
+albums.json.*

@@ -87,9 +87,15 @@ def main():
                     STATE["active"] = existing
             if existing:
                 if changed:
-                    workspace.save_config()
+                    try:
+                        workspace.save_config()
+                    except (util.ReadOnlyStorageError, util.StorageWriteError) as exc:
+                        print(f"警告：{exc.message}")
             else:
-                _ws, error = workspace.add_workspace(root)
+                try:
+                    _ws, error = workspace.add_workspace(root)
+                except (util.ReadOnlyStorageError, util.StorageWriteError) as exc:
+                    error = exc.message
                 if error:
                     print(f"警告：{error}")
         else:
